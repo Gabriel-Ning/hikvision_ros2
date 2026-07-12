@@ -1,0 +1,11 @@
+std_msgs/Header header
+string serial
+string ip
+string ptp_status
+bool connected
+uint64 frame_count
+uint64 grab_failures
+float64 camera_fps
+int64 sync_delta_us
+bool recording
+string record_path

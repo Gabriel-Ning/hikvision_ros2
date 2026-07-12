@@ -1,0 +1,9 @@
+std_msgs/Header header
+uint64 burst_index
+float64 spread_us
+bool all_cameras_got
+float64 action_to_buffer_ms
+bool action_ok
+uint32 ack_count
+uint64 min_frame_num
+uint64 max_frame_num

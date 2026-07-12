@@ -1,0 +1,31 @@
+# Production: 8× GigE, PTP + Action Command @ 60 Hz, 1920×1080, headless.
+hik_camera_node:
+  ros__parameters:
+    max_cameras: 8
+
+    width: 1080
+    height: 720
+    frame_rate: 60.0
+    exposure_us: 10000.0
+    gain_db: 5.0
+    packet_size: 9000
+
+    ptp_enable: true
+    ptp_wait_sec: 30
+    action_device_key: 1
+    action_group_key: 1
+    action_group_mask: 1
+    action_ack_ms: 0
+    action_time_enable: 0
+    action_lead_ms: 20
+
+    frame_wait_ms: 200
+    stats_interval_sec: 5
+    latency_statistics_enable: true
+    stats_csv_path: ""
+
+    display_enable: false
+    record_enable: false
+    save_directory: "/tmp/rec"
+    run_duration_sec: 0
+    frame_profile_csv: ""

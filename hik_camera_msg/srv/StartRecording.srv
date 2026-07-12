@@ -1,0 +1,4 @@
+string output_directory
+---
+bool success
+string message

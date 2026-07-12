@@ -1,0 +1,12 @@
+std_msgs/Header header
+uint64 host_frame_count_skew
+int32 ptp_master_count
+int32 ptp_slave_count
+float64 effective_fps
+float64 action_fps
+float64 burst_ok_rate
+uint64 bursts_total
+uint64 bursts_ok
+uint64 bursts_miss
+uint64 actions_sent
+uint64 action_fail

@@ -1,0 +1,4 @@
+std_msgs/Header header
+hik_camera_msg/SynchronizationStatistics sync
+hik_camera_msg/LatencyStatistics latency
+hik_camera_msg/CameraStatus[] cameras

@@ -11,6 +11,7 @@
 #include <sensor_msgs/msg/image.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace hik_camera
@@ -19,18 +20,12 @@ namespace hik_camera
 namespace
 {
 
-void fill_default_camera_info(sensor_msgs::msg::CameraInfo & info, uint32_t width, uint32_t height)
+void fill_uncalibrated_camera_info(
+  sensor_msgs::msg::CameraInfo & info, uint32_t width,
+  uint32_t height)
 {
   info.width = width;
   info.height = height;
-  const double fx = static_cast<double>(width);
-  const double fy = static_cast<double>(width);
-  const double cx = static_cast<double>(width) * 0.5;
-  const double cy = static_cast<double>(height) * 0.5;
-  info.k = {fx, 0.0, cx, 0.0, fy, cy, 0.0, 0.0, 1.0};
-  info.p = {fx, 0.0, cx, 0.0, 0.0, fy, cy, 0.0, 0.0, 1.0, 0.0};
-  info.distortion_model = "plumb_bob";
-  info.d = {0.0, 0.0, 0.0, 0.0, 0.0};
 }
 
 std::vector<std::string> get_string_array_param(
@@ -109,6 +104,13 @@ RosBridge::RosBridge(const rclcpp::Node::SharedPtr & node)
 {
   latency_statistics_enable_ = get_bool_param(node_, "latency_statistics_enable", true);
   save_directory_ = get_string_param(node_, "save_directory", "/tmp/rec");
+  camera_frame_id_ = get_string_param(
+    node_, "camera_frame_id", "camera_optical_frame");
+  camera_calibration_url_ = get_string_param(node_, "camera_calibration_url", "");
+  image_encoding_ = get_string_param(node_, "image_encoding", "bayer_rggb8");
+  camera_names_ = get_string_array_param(node_, "camera_names", {});
+  camera_frame_ids_ = get_string_array_param(node_, "camera_frame_ids", {});
+  camera_calibration_urls_ = get_string_array_param(node_, "camera_calibration_urls", {});
 
   stats_pub_ = node_->create_publisher<hik_camera_msg::msg::CameraStatistics>(
     "statistics", rclcpp::QoS(10));
@@ -151,6 +153,10 @@ PtpConfig RosBridge::load_config_from_params() const
   cfg.ptp_wait_sec = get_int_param(node_, "ptp_wait_sec", cfg.ptp_wait_sec);
   cfg.max_cameras = get_int_param(node_, "max_cameras", cfg.max_cameras);
   cfg.packet_size = get_int_param(node_, "packet_size", cfg.packet_size);
+  cfg.inter_packet_delay_us = get_int_param(
+    node_, "inter_packet_delay_us", cfg.inter_packet_delay_us);
+  cfg.frame_transmission_delay_step_us = get_int_param(
+    node_, "frame_transmission_delay_step_us", cfg.frame_transmission_delay_step_us);
   cfg.exposure_us = static_cast<float>(get_double_param(
       node_, "exposure_us", static_cast<double>(cfg.exposure_us)));
   cfg.gain_db = static_cast<float>(get_double_param(
@@ -164,6 +170,10 @@ PtpConfig RosBridge::load_config_from_params() const
   cfg.action_ack_ms = get_int_param(node_, "action_ack_ms", cfg.action_ack_ms);
   cfg.action_time_enable = get_int_param(node_, "action_time_enable", cfg.action_time_enable);
   cfg.action_lead_ms = get_int_param(node_, "action_lead_ms", cfg.action_lead_ms);
+  cfg.action_clock_refresh_sec = get_int_param(
+    node_, "action_clock_refresh_sec", cfg.action_clock_refresh_sec);
+  cfg.ptp_monitor_interval_sec = get_int_param(
+    node_, "ptp_monitor_interval_sec", cfg.ptp_monitor_interval_sec);
   cfg.frame_wait_ms = get_int_param(node_, "frame_wait_ms", cfg.frame_wait_ms);
   cfg.stats_interval_sec = get_int_param(
     node_, "stats_interval_sec", cfg.stats_interval_sec);
@@ -171,13 +181,25 @@ PtpConfig RosBridge::load_config_from_params() const
   cfg.stats_csv_path = get_string_param(node_, "stats_csv_path", cfg.stats_csv_path);
   cfg.frame_profile_csv = get_string_param(
     node_, "frame_profile_csv", cfg.frame_profile_csv);
+  cfg.image_encoding = get_string_param(node_, "image_encoding", cfg.image_encoding);
   cfg.save_directory = get_string_param(node_, "save_directory", cfg.save_directory);
   cfg.ptp_enable = get_bool_param(node_, "ptp_enable", cfg.ptp_enable);
+  cfg.ptp_strict_mode = get_bool_param(node_, "ptp_strict_mode", cfg.ptp_strict_mode);
+  cfg.ptp_loss_policy = get_string_param(node_, "ptp_loss_policy", cfg.ptp_loss_policy);
+  cfg.scheduled_action_fallback = get_string_param(
+    node_, "scheduled_action_fallback", cfg.scheduled_action_fallback);
   cfg.display_enable = get_bool_param(node_, "display_enable", cfg.display_enable);
   cfg.record_enable = get_bool_param(node_, "record_enable", cfg.record_enable);
   cfg.latency_statistics_enable = get_bool_param(
     node_, "latency_statistics_enable", cfg.latency_statistics_enable);
+  cfg.single_camera_mode = get_bool_param(node_, "single_camera_mode", cfg.single_camera_mode);
+  cfg.validate_only = get_bool_param(node_, "validate_only", cfg.validate_only);
+  cfg.stable_identity_enable = get_bool_param(
+    node_, "stable_identity_enable", cfg.stable_identity_enable);
+  cfg.camera_names = camera_names_;
   cfg.camera_serials = get_string_array_param(node_, "camera_serials", cfg.camera_serials);
+  cfg.camera_frame_ids = camera_frame_ids_;
+  cfg.camera_calibration_urls = camera_calibration_urls_;
   return cfg;
 }
 
@@ -185,17 +207,17 @@ RosHooks & RosBridge::make_hooks()
 {
   auto self = shared_from_this();
   hooks_.should_exit = [self]() {
-      return !rclcpp::ok();
-    };
+    return !rclcpp::ok();
+  };
   hooks_.on_main_loop_tick = [self](const MainLoopSnapshot & snap) {
-      self->on_main_loop_tick(snap);
-    };
+    self->on_main_loop_tick(snap);
+  };
   hooks_.on_burst = [self](const BurstEvent & ev) {
-      self->on_burst(ev);
-    };
+    self->on_burst(ev);
+  };
   hooks_.on_session_started = [self](const AcquisitionSession & session) {
-      self->bind_session(session);
-    };
+    self->bind_session(session);
+  };
   return hooks_;
 }
 
@@ -207,18 +229,72 @@ void RosBridge::bind_session(AcquisitionSession session)
 
   image_pubs_.clear();
   info_pubs_.clear();
+  metadata_pubs_.clear();
+  last_published_frame_counts_.assign(static_cast<size_t>(session_.opened), 0);
+  published_image_count_.store(0);
+  last_diagnostic_publish_count_ = 0;
+  last_diagnostic_publish_time_ = node_->get_clock()->now().seconds();
+  monotonic_to_ros_time_offset_ns_ = node_->get_clock()->now().nanoseconds() -
+    static_cast<int64_t>(ptp_monotonic_now_ns());
+  image_publish_rate_ = 0.0;
+  camera_info_manager_.reset();
+  camera_infos_.assign(static_cast<size_t>(session_.opened), sensor_msgs::msg::CameraInfo{});
+  camera_calibrated_.assign(static_cast<size_t>(session_.opened), false);
+  calibration_loaded_ = false;
+  if (session_.opened == 1 && camera_calibration_urls_.empty() &&
+    !camera_calibration_url_.empty())
+  {
+    camera_info_manager_ = std::make_unique<camera_info_manager::CameraInfoManager>(
+      node_.get(), session_.cams->at(0).serial, camera_calibration_url_);
+    calibration_loaded_ = camera_info_manager_->loadCameraInfo(camera_calibration_url_);
+    camera_calibrated_[0] = calibration_loaded_;
+    if (calibration_loaded_) {
+      camera_infos_[0] = camera_info_manager_->getCameraInfo();
+    }
+    if (!calibration_loaded_) {
+      RCLCPP_ERROR(
+        node_->get_logger(),
+        "Failed to load calibration URL '%s'; publishing uncalibrated CameraInfo",
+        camera_calibration_url_.c_str());
+    }
+  } else if (!camera_calibration_urls_.empty()) {
+    camera_info_manager_ = std::make_unique<camera_info_manager::CameraInfoManager>(node_.get());
+    for (int i = 0; i < session_.opened; ++i) {
+      const std::string & url = camera_calibration_urls_[i];
+      if (url.empty()) {
+        continue;
+      }
+      camera_info_manager_->setCameraName(session_.cams->at(i).serial);
+      camera_calibrated_[i] = camera_info_manager_->loadCameraInfo(url);
+      if (camera_calibrated_[i]) {
+        camera_infos_[i] = camera_info_manager_->getCameraInfo();
+      } else {
+        RCLCPP_ERROR(
+          node_->get_logger(),
+          "Failed to load calibration for %s from '%s'; publishing uncalibrated CameraInfo",
+          session_.cams->at(i).serial.c_str(), url.c_str());
+      }
+    }
+  }
   for (int i = 0; i < session_.opened; ++i) {
-    const std::string prefix = "/cam_" + std::to_string(i) + "/hik_camera";
-    image_pubs_.push_back(node_->create_publisher<sensor_msgs::msg::Image>(
+    const std::string prefix = camera_names_.empty() ?
+      "/cam_" + std::to_string(i) + "/hik_camera" :
+      "/cameras/" + camera_names_[i];
+    image_pubs_.push_back(
+      node_->create_publisher<sensor_msgs::msg::Image>(
         prefix + "/image_raw", rclcpp::SensorDataQoS()));
-    info_pubs_.push_back(node_->create_publisher<sensor_msgs::msg::CameraInfo>(
+    info_pubs_.push_back(
+      node_->create_publisher<sensor_msgs::msg::CameraInfo>(
         prefix + "/camera_info", rclcpp::SensorDataQoS()));
+    metadata_pubs_.push_back(
+      node_->create_publisher<hik_camera_msg::msg::FrameMetadata>(
+        prefix + "/metadata", rclcpp::SensorDataQoS()));
   }
 }
 
 void RosBridge::handle_stop_capture(
-  const std::shared_ptr<rmw_request_id_t> /*request_header*/,
-  const std::shared_ptr<hik_camera_msg::srv::StopCapture::Request> /*request*/,
+  const std::shared_ptr<rmw_request_id_t>/*request_header*/,
+  const std::shared_ptr<hik_camera_msg::srv::StopCapture::Request>/*request*/,
   std::shared_ptr<hik_camera_msg::srv::StopCapture::Response> response)
 {
   hooks_.request_quit.store(true);
@@ -227,7 +303,7 @@ void RosBridge::handle_stop_capture(
 }
 
 void RosBridge::handle_start_recording(
-  const std::shared_ptr<rmw_request_id_t> /*request_header*/,
+  const std::shared_ptr<rmw_request_id_t>/*request_header*/,
   const std::shared_ptr<hik_camera_msg::srv::StartRecording::Request> request,
   std::shared_ptr<hik_camera_msg::srv::StartRecording::Response> response)
 {
@@ -242,8 +318,8 @@ void RosBridge::handle_start_recording(
 }
 
 void RosBridge::handle_stop_recording(
-  const std::shared_ptr<rmw_request_id_t> /*request_header*/,
-  const std::shared_ptr<hik_camera_msg::srv::StopRecording::Request> /*request*/,
+  const std::shared_ptr<rmw_request_id_t>/*request_header*/,
+  const std::shared_ptr<hik_camera_msg::srv::StopRecording::Request>/*request*/,
   std::shared_ptr<hik_camera_msg::srv::StopRecording::Response> response)
 {
   hooks_.request_stop_recording.store(true);
@@ -260,8 +336,8 @@ void RosBridge::handle_stop_recording(
 }
 
 void RosBridge::handle_reset_statistics(
-  const std::shared_ptr<rmw_request_id_t> /*request_header*/,
-  const std::shared_ptr<hik_camera_msg::srv::ResetStatistics::Request> /*request*/,
+  const std::shared_ptr<rmw_request_id_t>/*request_header*/,
+  const std::shared_ptr<hik_camera_msg::srv::ResetStatistics::Request>/*request*/,
   std::shared_ptr<hik_camera_msg::srv::ResetStatistics::Response> response)
 {
   hooks_.request_reset_statistics.store(true);
@@ -319,27 +395,69 @@ void RosBridge::on_main_loop_tick(const MainLoopSnapshot & snap)
 
 void RosBridge::publish_camera_images(std::vector<Camera> & cams, int opened)
 {
-  const auto stamp = node_->get_clock()->now();
   for (int i = 0; i < opened && i < static_cast<int>(image_pubs_.size()); ++i) {
     cv::Mat frame;
+    CapturedFrameMetadata metadata;
     {
-      std::lock_guard<std::mutex> lk(cams[i].displayMtx);
-      if (cams[i].displayFrame.empty()) {
+      std::lock_guard<std::mutex> lk(cams[i].frameMtx);
+      if (cams[i].rawFrame.empty()) {
         continue;
       }
-      cams[i].displayFrame.copyTo(frame);
+      cams[i].rawFrame.copyTo(frame);
+      metadata = cams[i].latestFrameMetadata;
+    }
+    if (!ptp_is_new_capture_sequence(
+        last_published_frame_counts_[i], metadata.capture_sequence))
+    {
+      continue;
     }
     std_msgs::msg::Header header;
-    header.stamp = stamp;
-    header.frame_id = "cam_" + std::to_string(i) + "_optical_frame";
-    auto msg = cv_bridge::CvImage(header, "bgr8", frame).toImageMsg();
+    header.stamp = rclcpp::Time(
+      ptp_monotonic_to_ros_time_ns(
+        metadata.host_receive_monotonic_ns, monotonic_to_ros_time_offset_ns_));
+    header.frame_id = !camera_frame_ids_.empty() ? camera_frame_ids_[i] :
+      (opened == 1 ? camera_frame_id_ : "cam_" + std::to_string(i) + "_optical_frame");
+    auto msg = cv_bridge::CvImage(header, image_encoding_, frame).toImageMsg();
     image_pubs_[i]->publish(*msg);
+    published_image_count_.fetch_add(1, std::memory_order_relaxed);
+    last_published_frame_counts_[i] = metadata.capture_sequence;
 
     sensor_msgs::msg::CameraInfo info;
+    if (i < static_cast<int>(camera_calibrated_.size()) && camera_calibrated_[i]) {
+      info = camera_infos_[i];
+    } else {
+      fill_uncalibrated_camera_info(
+        info, static_cast<uint32_t>(frame.cols),
+        static_cast<uint32_t>(frame.rows));
+    }
     info.header = header;
-    fill_default_camera_info(info, static_cast<uint32_t>(frame.cols),
-                             static_cast<uint32_t>(frame.rows));
     info_pubs_[i]->publish(info);
+
+    hik_camera_msg::msg::FrameMetadata metadata_msg;
+    metadata_msg.header = header;
+    metadata_msg.camera_name = camera_names_.empty() ?
+      "cam_" + std::to_string(i) : camera_names_[i];
+    metadata_msg.camera_serial = cams[i].serial;
+    metadata_msg.capture_sequence = metadata.capture_sequence;
+    metadata_msg.frame_number = metadata.frame_number;
+    metadata_msg.trigger_index = metadata.trigger_index;
+    metadata_msg.device_timestamp_ns = metadata.device_timestamp_ns;
+    metadata_msg.device_timestamp_ptp_locked =
+      cams[i].ptp_status == "Master" || cams[i].ptp_status == "Slave";
+    metadata_msg.device_timestamp_ros_time_valid = false;
+    metadata_msg.host_receive_monotonic_ns = metadata.host_receive_monotonic_ns;
+    metadata_msg.exposure_time_us = metadata.exposure_time_us;
+    metadata_msg.exposure_time_valid =
+      metadata.exposure_time_source != CapturedFrameMetadata::kValueSourceUnknown;
+    metadata_msg.exposure_time_source = metadata.exposure_time_source;
+    metadata_msg.gain_db = metadata.gain_db;
+    metadata_msg.gain_valid = metadata.gain_source != CapturedFrameMetadata::kValueSourceUnknown;
+    metadata_msg.gain_source = metadata.gain_source;
+    metadata_msg.lost_packet_count = metadata.lost_packet_count;
+    metadata_msg.width = metadata.width;
+    metadata_msg.height = metadata.height;
+    metadata_msg.encoding = image_encoding_;
+    metadata_pubs_[i]->publish(metadata_msg);
   }
 }
 
@@ -402,6 +520,9 @@ void RosBridge::publish_statistics(
   for (int i = 0; i < snap.opened; ++i) {
     hik_camera_msg::msg::CameraStatus cam;
     cam.header.stamp = msg.header.stamp;
+    if (!camera_frame_ids_.empty()) {
+      cam.header.frame_id = camera_frame_ids_[i];
+    }
     cam.serial = snap.cams->at(i).serial;
     cam.ip = snap.cams->at(i).ip;
     cam.ptp_status = snap.cams->at(i).ptp_status;
@@ -421,7 +542,7 @@ void RosBridge::publish_statistics(
       cam.recording = snap.cams->at(i).recording;
       cam.record_path = snap.cams->at(i).filePath;
     }
-    msg.cameras.push_back(cam);
+    msg.cameras.push_back(std::move(cam));
   }
 
   stats_pub_->publish(msg);
@@ -459,6 +580,17 @@ void RosBridge::produce_diagnostics(diagnostic_updater::DiagnosticStatusWrapper 
   stat.add("bursts_total", static_cast<int>(bursts));
   stat.add("bursts_ok_pct", bursts > 0 ? 100.0 * bursts_ok / bursts : 0.0);
   stat.add("host_skew", static_cast<int>(ptp_host_count_skew(*session_.cams, session_.opened)));
+
+  const double now = node_->get_clock()->now().seconds();
+  const double elapsed = now - last_diagnostic_publish_time_;
+  const uint64_t published = published_image_count_.load(std::memory_order_relaxed);
+  if (elapsed >= 0.5) {
+    image_publish_rate_ = static_cast<double>(published - last_diagnostic_publish_count_) / elapsed;
+    last_diagnostic_publish_count_ = published;
+    last_diagnostic_publish_time_ = now;
+  }
+  stat.add("ros_images_published", static_cast<int>(published));
+  stat.add("ros_image_publish_rate_hz", image_publish_rate_);
 
   stat.summary(
     diagnostic_msgs::msg::DiagnosticStatus::OK,

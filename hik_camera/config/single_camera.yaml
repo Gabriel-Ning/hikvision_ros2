@@ -1,0 +1,36 @@
+# Safe single-camera profile, bound to the TASK3 validation camera.
+hik_camera_node:
+  ros__parameters:
+    single_camera_mode: true
+    stable_identity_enable: true
+    validate_only: false
+    max_cameras: 1
+    camera_names: ["task3_camera"]
+    camera_serials: ["DA9342615"]
+    camera_frame_ids: ["task3_camera_optical_frame"]
+    camera_calibration_urls: [""]
+
+    width: 1080
+    height: 720
+    frame_rate: 30.0
+    exposure_us: 10000.0
+    gain_db: 5.0
+    packet_size: 9000
+    image_encoding: "bayer_rggb8"
+
+    ptp_enable: false
+    ptp_wait_sec: 0
+    action_ack_ms: 0
+    action_time_enable: 0
+    frame_wait_ms: 200
+
+    # Empty calibration URL means explicitly uncalibrated (CameraInfo K[0] == 0.0).
+
+    stats_interval_sec: 5
+    latency_statistics_enable: true
+    display_enable: false
+    record_enable: false
+    save_directory: "/tmp/rec"
+    run_duration_sec: 0
+    stats_csv_path: ""
+    frame_profile_csv: ""

@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.8)
+cmake_minimum_required(VERSION 3.16)
 
 # libmvs + system GLIBC: use host g++ (pixi conda g++ links GLIBC_2.38+, host is 2.35).
 find_program(HIK_HOST_GCC13 gcc-13)
@@ -17,11 +17,11 @@ else()
   endif()
 endif()
 
-project(hik_camera)
+project(hik_camera VERSION 0.1.0 LANGUAGES CXX)
 
-if(NOT CMAKE_CXX_STANDARD)
-  set(CMAKE_CXX_STANDARD 17)
-endif()
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
 
 if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   add_compile_options(-Wall -Wextra -Wpedantic)
@@ -38,29 +38,10 @@ find_package(diagnostic_updater REQUIRED)
 find_package(diagnostic_msgs REQUIRED)
 find_package(hik_camera_msg REQUIRED)
 find_package(OpenCV 4 REQUIRED)
+find_package(Threads REQUIRED)
+find_package(libmvs REQUIRED CONFIG)
 
-if(DEFINED ENV{CONDA_PREFIX})
-  list(PREPEND CMAKE_PREFIX_PATH "$ENV{CONDA_PREFIX}")
-endif()
-
-find_package(libmvs QUIET)
-if(libmvs_FOUND)
-  message(STATUS "hik_camera: libmvs ${libmvs_VERSION} at ${MVS_ROOT}")
-elseif(DEFINED ENV{MVS_ROOT})
-  set(MVS_INCLUDE_DIR "$ENV{MVS_INCLUDE_DIR}" CACHE PATH "MVS include")
-  set(MVS_LIB_DIR "$ENV{MVS_LIB_DIR}" CACHE PATH "MVS lib")
-  message(STATUS "hik_camera: MVS from env ${MVS_ROOT}")
-else()
-  set(MVS_ROOT /opt/MVS CACHE PATH "Hikrobot MVS SDK root")
-  set(MVS_INCLUDE_DIR ${MVS_ROOT}/include CACHE PATH "MVS include")
-  set(MVS_LIB_DIR ${MVS_ROOT}/lib/64 CACHE PATH "MVS lib")
-  message(STATUS "hik_camera: MVS system install at ${MVS_ROOT}")
-endif()
-
-set(_mvs_rpath "${MVS_LIB_DIR}")
-if(DEFINED ENV{CONDA_PREFIX})
-  list(APPEND _mvs_rpath "$ENV{CONDA_PREFIX}/lib")
-endif()
+message(STATUS "hik_camera: libmvs ${libmvs_VERSION}")
 
 add_library(ptp_action_core SHARED
   src/ptp_action_preview.cpp
@@ -68,21 +49,12 @@ add_library(ptp_action_core SHARED
 target_include_directories(ptp_action_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>
-  ${MVS_INCLUDE_DIR}
   ${OpenCV_INCLUDE_DIRS}
 )
-target_link_directories(ptp_action_core PRIVATE
-  ${MVS_LIB_DIR}
-  $<$<BOOL:$ENV{CONDA_PREFIX}>:$ENV{CONDA_PREFIX}/lib>
-)
 target_link_libraries(ptp_action_core PUBLIC
-  MvCameraControl
-  pthread
+  libmvs::MvCameraControl
+  Threads::Threads
   ${OpenCV_LIBS}
-)
-set_target_properties(ptp_action_core PROPERTIES
-  BUILD_RPATH "${_mvs_rpath}"
-  INSTALL_RPATH "${_mvs_rpath}"
 )
 
 add_executable(hik_camera_node
@@ -91,7 +63,6 @@ add_executable(hik_camera_node
 )
 target_include_directories(hik_camera_node PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-  ${MVS_INCLUDE_DIR}
 )
 target_link_libraries(hik_camera_node ptp_action_core)
 ament_target_dependencies(hik_camera_node
@@ -117,12 +88,31 @@ install(DIRECTORY include/
 install(DIRECTORY launch config
   DESTINATION share/${PROJECT_NAME}
 )
+install(PROGRAMS
+  scripts/hik_episode_record.py
+  scripts/hik_episode_validate.py
+  DESTINATION lib/${PROJECT_NAME}
+)
 
 if(BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)
+  find_package(ament_cmake_gtest REQUIRED)
   set(ament_cmake_copyright_FOUND TRUE)
   set(ament_cmake_cpplint_FOUND TRUE)
   ament_lint_auto_find_test_dependencies()
+
+  ament_add_gtest(hik_camera_core_test
+    test/hik_camera_core_test.cpp
+  )
+  target_link_libraries(hik_camera_core_test ptp_action_core)
+
+  add_executable(hik_camera_topic_probe
+    test/hik_camera_topic_probe.cpp
+  )
+  ament_target_dependencies(hik_camera_topic_probe
+    rclcpp
+    sensor_msgs
+  )
 endif()
 
 ament_package()

@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -30,6 +31,25 @@ struct FrameTimingEntry
   uint64_t dev_frame_num = 0;
 };
 
+struct CapturedFrameMetadata
+{
+  static constexpr uint8_t kValueSourceUnknown = 0;
+  static constexpr uint8_t kValueSourceFrameInfo = 1;
+  static constexpr uint8_t kValueSourceDeviceReadback = 2;
+  uint64_t capture_sequence = 0;
+  uint64_t frame_number = 0;
+  uint64_t trigger_index = 0;
+  uint64_t device_timestamp_ns = 0;
+  uint64_t host_receive_monotonic_ns = 0;
+  float exposure_time_us = 0.0F;
+  float gain_db = 0.0F;
+  uint8_t exposure_time_source = kValueSourceUnknown;
+  uint8_t gain_source = kValueSourceUnknown;
+  uint32_t lost_packet_count = 0;
+  uint32_t width = 0;
+  uint32_t height = 0;
+};
+
 struct Camera
 {
   void * handle = nullptr;
@@ -39,16 +59,23 @@ struct Camera
   std::string serial;
   std::string ip;
   std::string ptp_status;
+  float exposure_time_readback_us = 0.0F;
+  float gain_readback_db = 0.0F;
 
   std::mutex timingMtx;
   uint64_t frame_count = 0;
   uint64_t grab_failures = 0;
+  uint64_t lost_packets = 0;
   double last_host_buffer_sec = 0;
   uint64_t last_dev_ts_ns = 0;
   uint64_t last_frame_num = 0;
   int64_t last_delta_us = 0;
   static constexpr size_t kFrameHistSize = 8192;
   FrameTimingEntry frame_hist[kFrameHistSize]{};
+
+  std::mutex frameMtx;
+  cv::Mat rawFrame;
+  CapturedFrameMetadata latestFrameMetadata;
 
   std::mutex displayMtx;
   cv::Mat displayFrame;
@@ -68,6 +95,7 @@ struct PerfState
   uint64_t bursts_ok = 0;
   uint64_t bursts_miss = 0;
   uint64_t actions_sent = 0;
+  uint64_t scheduled_actions_sent = 0;
   uint64_t action_fail = 0;
   double spread_us_last = 0;
   double spread_us_p50 = 0;
@@ -102,7 +130,10 @@ struct ActionContext
   int action_ack_ms = 0;
   int action_time_enable = 0;
   int action_lead_ms = 20;
+  int action_clock_refresh_sec = 10;
+  bool scheduled_action_required = false;
   void * ptp_master_handle = nullptr;
+  std::atomic<int64_t> ptp_host_offset_ns{std::numeric_limits<int64_t>::min()};
   PerfState * perf = nullptr;
   FrameProfileWriter * profiler = nullptr;
   std::mutex pending_mtx;
@@ -119,6 +150,8 @@ struct PtpConfig
   int ptp_wait_sec = 30;
   int max_cameras = PTP_MAX_CAM;
   int packet_size = 9000;
+  int inter_packet_delay_us = 0;
+  int frame_transmission_delay_step_us = 0;
   float exposure_us = 10000.f;
   float gain_db = 12.f;
   unsigned action_device_key = 1;
@@ -127,18 +160,44 @@ struct PtpConfig
   int action_ack_ms = 0;
   int action_time_enable = 0;
   int action_lead_ms = 20;
+  int action_clock_refresh_sec = 10;
+  int ptp_monitor_interval_sec = 1;
   int frame_wait_ms = 200;
   int stats_interval_sec = 5;
   int run_duration_sec = 0;
   std::string stats_csv_path;
   std::string frame_profile_csv;
   std::string save_directory = "/tmp/rec";
+  std::string image_encoding = "bayer_rggb8";
   bool ptp_enable = true;
+  bool ptp_strict_mode = false;
+  std::string ptp_loss_policy = "continue";
+  std::string scheduled_action_fallback = "immediate";
   bool display_enable = true;
   bool record_enable = false;
   bool latency_statistics_enable = true;
+  bool single_camera_mode = false;
+  bool validate_only = false;
+  bool stable_identity_enable = false;
+  std::vector<std::string> camera_names;
   std::vector<std::string> camera_serials;
+  std::vector<std::string> camera_frame_ids;
+  std::vector<std::string> camera_calibration_urls;
 };
+
+std::string ptp_validate_config(const PtpConfig & config);
+std::string ptp_match_camera_serials(
+  const std::vector<std::string> & configured_serials,
+  const std::vector<std::string> & discovered_serials,
+  int max_cameras,
+  std::vector<int> & matched_indices);
+bool ptp_is_new_capture_sequence(uint64_t last_sequence, uint64_t candidate_sequence);
+uint64_t ptp_monotonic_now_ns();
+uint64_t ptp_combine_device_timestamp(uint32_t high, uint32_t low);
+int64_t ptp_monotonic_to_ros_time_ns(uint64_t monotonic_ns, int64_t offset_ns);
+uint64_t ptp_project_action_time_ns(
+  uint64_t ptp_reference_ns, uint64_t host_reference_ns,
+  uint64_t host_target_ns, uint64_t lead_ns);
 
 struct BurstEvent
 {

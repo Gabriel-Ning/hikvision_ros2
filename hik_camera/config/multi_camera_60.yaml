@@ -1,0 +1,45 @@
+# Eight-camera Scheduled Action at 640x480@60 on the validated 10 GbE host.
+# 1080x720@60 saturates the camera-switch path (~30 fps/cam); this is the
+# approved eight-camera 60 Hz profile. Lead must stay under 16.667 ms.
+hik_camera_node:
+  ros__parameters:
+    single_camera_mode: false
+    stable_identity_enable: true
+    max_cameras: 8
+    camera_names: ["test_camera_1", "test_camera_2", "test_camera_3", "test_camera_4", "test_camera_5", "test_camera_6", "test_camera_7", "test_camera_8"]
+    camera_serials: ["DA9342700", "DA9342615", "DA9342673", "DA9342471", "DA9342477", "DA9342716", "DA9342583", "DA9342685"]
+    camera_frame_ids: ["test_camera_1_optical_frame", "test_camera_2_optical_frame", "test_camera_3_optical_frame", "test_camera_4_optical_frame", "test_camera_5_optical_frame", "test_camera_6_optical_frame", "test_camera_7_optical_frame", "test_camera_8_optical_frame"]
+    camera_calibration_urls: ["", "", "", "", "", "", "", ""]
+
+    width: 640
+    height: 480
+    frame_rate: 60.0
+    exposure_us: 5000.0
+    gain_db: 5.0
+    packet_size: 9000
+    inter_packet_delay_us: 25
+    frame_transmission_delay_step_us: 0
+    image_encoding: "bayer_rggb8"
+
+    ptp_enable: true
+    ptp_strict_mode: true
+    ptp_wait_sec: 60
+    ptp_monitor_interval_sec: 1
+    ptp_loss_policy: "stop"
+    action_device_key: 1
+    action_group_key: 1
+    action_group_mask: 1
+    action_ack_ms: 0
+    action_time_enable: 1
+    action_lead_ms: 5
+    action_clock_refresh_sec: 10
+    scheduled_action_fallback: "fail"
+
+    frame_wait_ms: 200
+    stats_interval_sec: 5
+    latency_statistics_enable: true
+    display_enable: false
+    record_enable: false
+    run_duration_sec: 0
+    stats_csv_path: ""
+    frame_profile_csv: ""

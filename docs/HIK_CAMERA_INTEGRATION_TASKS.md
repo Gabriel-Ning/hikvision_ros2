@@ -5,29 +5,33 @@ driver. Complete and record each gate before starting the next one.
 
 ## Current baseline
 
-Validated on 2026-07-17:
+Validated on 2026-07-19:
 
 - `hik_camera_msg` and `hik_camera` build in the locked ROS 2 Jazzy Pixi
   environment with `libmvs 4.7.0.3` and pass their local unit/lint gates.
-- Seven real MV-CS016-10GC cameras pass strict `1 Master + 6 Slave` PTP,
+- Eight real MV-CS016-10GC cameras pass strict `1 Master + 7 Slave` PTP,
   Scheduled Action, stable identity, Bayer image/CameraInfo/FrameMetadata
-  publication, and zero-loss acquisition at the approved 2.5 GbE profiles.
-- The reference MCAP recorder and offline validator pass fixed-duration record,
-  checksum, deterministic data-contract, and live replay gates for both
+  publication, and zero-loss acquisition for both approved 10 GbE profiles:
   `1080x720@30` and `640x480@60`.
+- Reference MCAP record/validate gates:
+  - eight-camera `1080x720@30`: 892/892 complete bursts at 30.000 Hz, max
+    spread 13.451 us
+  - eight-camera `640x480@60`: 1786/1786 complete bursts at 60.000 Hz, max
+    spread 13.433 us
+- Prior seven-camera evidence on 2.5 GbE remains on file.
 
-Deferred hardware validation:
+Measured non-goal (not accepted):
 
-- The eighth-camera `1080x720@60` target requires the planned 10 GbE host NIC
-  and an eighth connected camera. It is not part of the completed 2.5 GbE
-  baseline and must be run before claiming the 10 GbE production target.
+- Eight-camera `1080x720@60`: Action rate holds 60 Hz but each camera delivers
+  only ~30 fps (host RX ~1.5 Gbit/s, burst `ok` ≪ 1%). `GevSCFTD` staggering is
+  unsupported on this camera family. Treat as a camera-switch fabric limit, not
+  a host-NIC limit (`enp1s0` negotiates 10 GbE).
 
-Hardware constraint for the staged run:
+Hardware note:
 
-- The current host has a 2.5 GbE camera uplink. Scale the real-camera gates only
-  as far as `1080x720@30` remains stable on that link.
-- The full eight-camera/10 GbE production gate is deferred until a 10 GbE NIC
-  is available after the other tasks are complete.
+- Camera uplink is the host 10 GbE NIC on `192.168.1.0/24`. Eight BayerRG8
+  streams at `1080x720@30` are about `1.49 Gbit/s`; `640x480@60` is about
+  `1.18 Gbit/s` before protocol overhead.
 
 ## Task 1 — Fix the `libmvs` package ABI boundary
 
@@ -252,16 +256,14 @@ At `1080x720@30`, eight BayerRG8 streams carry about `1.49 Gbit/s` of image
 payload before protocol overhead. Converting all streams to BGR8 creates about
 `560 MB/s` of image data before DDS copies and recording overhead.
 
-**Preferred policy:**
+# Preferred policy for eight cameras on 10 GbE:
 
 - Keep the camera transport and primary ROS stream in BayerRG8.
 - Convert to BGR only for consumers that require it.
-- Use a 10 GbE aggregate uplink for the eight-camera target.
-- Use Scheduled Action by default: 20 ms lead at 30 Hz and 5 ms at 60 Hz.
-- On the current 2.5 GbE host, use one of the measured seven-camera profiles:
-  `1080x720@30` or the explicit `640x480@60` fallback.
-- Reserve `1080x720@60` for the pending eight-camera 10 GbE gate; do not
-  silently reduce camera count or effective rate.
+- Production profile: eight-camera `1080x720@30` (Scheduled Action, 20 ms lead).
+- High-rate profile: eight-camera `640x480@60` (Scheduled Action, 5 ms lead).
+- Do not claim eight-camera `1080x720@60` on the current switch path; measured
+  delivery collapses to ~30 fps per camera despite a 10 GbE host NIC.
 
 **Gate:** Record a fixed-duration episode for each approved profile, replay it,
 and verify topic counts, message types, frame dimensions, timestamp monotonicity,
@@ -295,8 +297,8 @@ and can be replayed without changing camera identity or timestamp semantics.
 | 4. Identity/topics/TF | Completed | Added aligned name/serial/frame/calibration identity arrays and strict duplicate/missing validation; configured serial order now overrides SDK enumeration order; two-camera real-sensor gate opened DA9342615/DA9342471 in both forward and reverse order while `/cameras/identity_a` remained DA9342615 and `/cameras/identity_b` remained DA9342471 with stable optical frame IDs; a nonexistent serial was rejected before any camera handle was opened |
 | 5. Per-frame metadata | Completed | Added an atomic Bayer-frame/metadata snapshot and `FrameMetadata` topic; ROS image stamps now derive from the SDK-buffer receive time; offline conversion/rollover/stale tests pass; MV-CS016-10GC Chunk Timestamp/Gain/Exposure/Framecounter/ExtTriggerCount were enabled dynamically; real runs reported frame-native 10000 and 5000 us exposure (`source=FRAME_INFO`), increasing trigger indices, 1080x720 Bayer format, and zero lost packets at 30 Hz |
 | 6. PTP scheduled action | Completed | Added strict serial-bound topology gating, continuous convergence polling, 1 Hz topology monitoring, stop-on-loss policy, and fail-vs-immediate scheduled-action fallback; the first real gate safely refused to arm at `1 Master + 0 Slave`; the repeat converged to DA9342471 Master + DA9342615 Slave and completed 30 s at 1080x720 with 288/288 complete two-camera bursts, two ACKs per action, zero misses/failures/grab failures, and device-timestamp spread p50 3.96 us, p95 10.48 us, max 12.65 us |
-| 7. Hardware scale-up | Completed for current 2.5 GbE/seven-camera scope; 8-camera 10 GbE gate deferred | Seven-camera transport uses `GevSCPD` from a 25 us packet delay and Scheduled Action uses a low-rate host/PTP mapping refresh outside the trigger thread. A 120 s run held strict `1 Master + 6 Slave`, sent 3601/3601 scheduled actions at 29.99 Hz, measured 3599/3599 complete bursts at 29.98 Hz, and reported zero action failures, misses, grab failures, or lost packets. Device-timestamp spread was p50 10.39 us, p95 12.75 us, and max 13.43 us. The 640x480@60 Scheduled path passed a separate 30-minute acquisition soak. Only seven cameras are connected; the eighth-camera/10 GbE target remains an explicit future hardware gate. |
-| 8. Bandwidth/record/replay | Completed for both approved 2.5 GbE profiles | The MCAP recorder captures Bayer Image, CameraInfo, FrameMetadata, statistics/burst, source/runtime config, topic types, Git revision, command, and SHA-256 checksums. The validator checks checksums, types, identity, dimensions/encoding, matched monotonic headers, capture/device sequences, continuous trigger indices, complete burst membership, device-time spread, and effective header rate. The 30 s `1080x720@30` gate passed 852/852 continuous complete bursts at 30.000 Hz with max spread 13.279 us; replay restored serial, Bayer encoding, and PTP topology. After removing the headless loop's fixed sleep, the 30 s `640x480@60` gate passed 1733/1733 continuous complete bursts at 59.999--60.000 Hz with max spread 13.450 us; replay restored serial `DA9342700`, 640x480 dimensions, and `bayer_rggb8`. The in-driver MP4 path remains preview-only. |
+| 7. Hardware scale-up | Completed for eight-camera `1080x720@30` and `640x480@60` on 10 GbE | Eight-camera transport uses `GevSCPD` from a 25 us packet delay and Scheduled Action. `1080x720@30` (20 ms lead) and `640x480@60` (5 ms lead) both hold strict `1 Master + 7 Slave` with soak `ok=100%` at the configured rate. Eight-camera `1080x720@60` was measured and rejected: Action 60 Hz but ~30 fps/cam, host RX ~1.5 Gbit/s; `GevSCFTD` unsupported. |
+| 8. Bandwidth/record/replay | Completed for both eight-camera 10 GbE profiles | `1080x720@30`: 892/892 bursts, 30.000 Hz, max spread 13.451 us (`data/hik_acceptance/hik_8cam_1080x720_30_20260719_182137`). `640x480@60`: 1786/1786 bursts, 60.000 Hz, max spread 13.433 us (`data/hik_acceptance/hik_8cam_640x480_60_20260719_182940`). Config entrypoints: `config/multi_camera.yaml` and `config/multi_camera_60.yaml`. |
 
 Task 7 60 Hz soak: seven 1080x720 Bayer streams require about 2.61 Gbit/s of
 payload before GVSP/Ethernet overhead, so both Immediate and Scheduled short

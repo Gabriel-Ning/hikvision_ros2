@@ -54,10 +54,10 @@ Requires Hikrobot MVS SDK (`libmvs` via pixi, or `MVS_ROOT=/opt/MVS`).
 
 Uses **host g++-13** for system GLIBC compatibility (same as `HK_SDK` / `PtpActionPreview`).
 
-The Pixi environment loads `.config/cyclonedds_default.xml`, which raises DDS
-UDP socket buffers to 10 MiB for large image samples. For cross-machine use,
-copy `.config/cyclonedds_template.xml`, set the dedicated LAN interface and
-peer, and override `CYCLONEDDS_URI` with that site's absolute file URL.
+The Pixi environment loads `.config/cyclonedds_default.xml` (see
+`CYCLONEDDS_URI` in `pixi.toml`), which raises DDS UDP socket buffers to 10 MiB
+for large image samples. For cross-machine use, edit that file in place to bind
+the dedicated LAN interface and peers; do not add a second profile.
 
 ```bash
 colcon build --packages-up-to hik_camera --symlink-install
@@ -71,12 +71,14 @@ ros2 launch hik_camera hik_camera.launch.py
 ```
 
 The launch file has one argument, `config_file`, and defaults to
-`config/multi_camera.yaml`. The package intentionally ships only two parameter
-examples:
+`config/multi_camera.yaml`. Shipped parameter examples:
 
 - `single_camera.yaml`: one serial-selected camera without PTP.
-- `multi_camera.yaml`: seven-camera strict PTP Scheduled Action at
-  1080×720@30, matching the validated 2.5 GbE setup.
+- `multi_camera.yaml`: eight-camera strict PTP Scheduled Action at
+  1080×720@30 (production).
+- `multi_camera_60.yaml`: eight-camera strict PTP Scheduled Action at
+  640×480@60 (high-rate). Eight-camera 1080×720@60 is not accepted on the
+  current camera-switch path.
 
 Use the same launch entrypoint for either case:
 
@@ -98,7 +100,7 @@ is 20 ms at 30 Hz and 5 ms at 60 Hz; it is a command-delivery margin and must
 fit inside one frame period. Immediate Action is retained only as an explicit
 diagnostic fallback by setting `action_time_enable:=0`.
 
-The validated seven-camera profile uses Scheduled Action Command and 25 us
+The validated eight-camera profile uses Scheduled Action Command and 25 us
 GigE packet pacing at 1080×720@30. Host steady time is mapped to the master
 camera's PTP clock before streaming and refreshed every 10 seconds outside the
 30 Hz trigger thread. The trigger path performs no per-frame GVCP reads.
@@ -114,21 +116,15 @@ camera index to `GevSCFTD`; it is zero in the validated profile.
 `action_clock_refresh_sec` bounds host/PTP oscillator drift without blocking
 Action Command transmission.
 
-For the validated 2.5 GbE, seven-camera 60 Hz profile, copy
-`multi_camera.yaml` to the site configuration and change only:
+For the eight-camera 60 Hz profile:
 
-```yaml
-width: 640
-height: 480
-frame_rate: 60.0
-action_lead_ms: 5
-stats_interval_sec: 60
+```bash
+ros2 launch hik_camera hik_camera.launch.py \
+  config_file:=$(ros2 pkg prefix hik_camera)/share/hik_camera/config/multi_camera_60.yaml
 ```
 
-The lead is a delivery deadline margin, not the PTP sync error, and must be
-shorter than the 16.667 ms frame period. To change camera count, update
-`max_cameras` and all four identity arrays together. The future eight-camera
-1080×720@60 target requires the deferred 10 GbE validation.
+Lead is 5 ms at 60 Hz (must stay under the 16.667 ms frame period). To change
+camera count, update `max_cameras` and all four identity arrays together.
 
 For the validated single-camera, non-PTP path:
 
@@ -162,24 +158,29 @@ or modified files.
 
 ```bash
 # Start hik_camera separately, wait for strict PTP convergence, then record.
+# 30 Hz production:
 ros2 run hik_camera hik_episode_record.py \
-  --output /data/hik_episode_001 \
-  --config /absolute/path/to/multi_camera.yaml \
-  --camera-count 7 --duration 30
-
-# Offline deterministic contract validation. Nonzero exit means rejection.
+  --output /data/hik_episode_30hz \
+  --config $(ros2 pkg prefix hik_camera)/share/hik_camera/config/multi_camera.yaml \
+  --camera-count 8 --duration 30
 ros2 run hik_camera hik_episode_validate.py \
-  /data/hik_episode_001 --min-frames 850 --expected-rate 30
+  /data/hik_episode_30hz --min-frames 850 --expected-rate 30
 
-# Replay publishes the original message types, topic names and header stamps.
-ros2 bag play /data/hik_episode_001/bag --clock
+# 60 Hz high-rate:
+ros2 run hik_camera hik_episode_record.py \
+  --output /data/hik_episode_60hz \
+  --config $(ros2 pkg prefix hik_camera)/share/hik_camera/config/multi_camera_60.yaml \
+  --camera-count 8 --duration 30
+ros2 run hik_camera hik_episode_validate.py \
+  /data/hik_episode_60hz --min-frames 1700 --expected-rate 60
+
+ros2 bag play /data/hik_episode_60hz/bag --clock
 ```
 
-For 30 seconds of seven-camera 1080x720 Bayer at 30 Hz, allow at least 6 GB of
-free space including margin. Record to a local NVMe device. The default 1 GiB
-rosbag cache absorbs short storage stalls; `fastwrite` avoids compression CPU
-contention during acquisition. Archive/checksum policy may be applied after
-the bag is closed.
+For 30 seconds of eight-camera recording, allow local NVMe headroom (about 7 GB
+at 1080x720@30, less at 640x480@60). The default 1 GiB rosbag cache absorbs
+short storage stalls; `fastwrite` avoids compression CPU contention during
+acquisition.
 
 The validator checks topic types; image/CameraInfo/metadata counts and matching
 headers; Bayer encoding and dimensions; stable name/serial; monotonic ROS,

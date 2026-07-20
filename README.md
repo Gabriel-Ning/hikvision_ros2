@@ -11,9 +11,9 @@ IEEE 1588 PTP topology checks and Scheduled Action multi-camera acquisition.
 | `hik_camera_msg` | Frame metadata, synchronization/statistics messages, and driver services |
 
 The repository intentionally contains no separate bringup or episode-recorder
-package. Site integration may compose these two packages from a higher-level
-workspace. The reference MCAP tools live in `hik_camera` so the published data
-contract remains independently testable.
+package. Site composition lives in the parent workspace at
+`src/apps/hik_camera_bringup`. The reference MCAP tools live in `hik_camera` so
+the published data contract remains independently testable.
 
 ## Dependencies
 
@@ -60,6 +60,7 @@ Scheduled Action requirements, recording, validation, and replay commands.
 
 The staged integration history and real-hardware evidence are recorded in
 [`docs/HIK_CAMERA_INTEGRATION_TASKS.md`](docs/HIK_CAMERA_INTEGRATION_TASKS.md).
-The current 2.5 GbE/seven-camera scope passed both `1080x720@30` and
-`640x480@60` Scheduled Action record/replay gates. The eight-camera
-`1080x720@60` target remains a documented future 10 GbE hardware gate.
+Eight-camera acceptance on the 10 GbE Hik LAN covers `1080x720@30` and
+`640x480@60` Scheduled Action (soak + MCAP record/validate). Eight-camera
+`1080x720@60` was measured and is not accepted on the current switch path
+(~30 fps per camera despite 10 GbE host NIC).

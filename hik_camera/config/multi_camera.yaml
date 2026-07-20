@@ -1,15 +1,15 @@
-# Reference multi-camera case: seven serial-bound cameras, strict PTP,
-# Scheduled Action, 1080x720 BayerRG8 at 30 Hz on the validated 2.5 GbE host.
+# Reference multi-camera case: eight serial-bound cameras, strict PTP,
+# Scheduled Action, 1080x720 BayerRG8 at 30 Hz on the validated 10 GbE host.
 # Replace all identity arrays together for the deployed camera set.
 hik_camera_node:
   ros__parameters:
     single_camera_mode: false
     stable_identity_enable: true
-    max_cameras: 7
-    camera_names: ["test_camera_1", "test_camera_2", "test_camera_3", "test_camera_4", "test_camera_5", "test_camera_6", "test_camera_7"]
-    camera_serials: ["DA9342700", "DA9342615", "DA9342673", "DA9342471", "DA9342477", "DA9342716", "DA9342583"]
-    camera_frame_ids: ["test_camera_1_optical_frame", "test_camera_2_optical_frame", "test_camera_3_optical_frame", "test_camera_4_optical_frame", "test_camera_5_optical_frame", "test_camera_6_optical_frame", "test_camera_7_optical_frame"]
-    camera_calibration_urls: ["", "", "", "", "", "", ""]
+    max_cameras: 8
+    camera_names: ["test_camera_1", "test_camera_2", "test_camera_3", "test_camera_4", "test_camera_5", "test_camera_6", "test_camera_7", "test_camera_8"]
+    camera_serials: ["DA9342700", "DA9342615", "DA9342673", "DA9342471", "DA9342477", "DA9342716", "DA9342583", "DA9342685"]
+    camera_frame_ids: ["test_camera_1_optical_frame", "test_camera_2_optical_frame", "test_camera_3_optical_frame", "test_camera_4_optical_frame", "test_camera_5_optical_frame", "test_camera_6_optical_frame", "test_camera_7_optical_frame", "test_camera_8_optical_frame"]
+    camera_calibration_urls: ["", "", "", "", "", "", "", ""]
 
     width: 1080
     height: 720

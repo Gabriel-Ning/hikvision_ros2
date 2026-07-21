@@ -396,68 +396,78 @@ void RosBridge::on_main_loop_tick(const MainLoopSnapshot & snap)
 void RosBridge::publish_camera_images(std::vector<Camera> & cams, int opened)
 {
   for (int i = 0; i < opened && i < static_cast<int>(image_pubs_.size()); ++i) {
-    cv::Mat frame;
-    CapturedFrameMetadata metadata;
+    std::vector<Camera::PendingCapturedFrame> pending;
     {
       std::lock_guard<std::mutex> lk(cams[i].frameMtx);
-      if (cams[i].rawFrame.empty()) {
+      cams[i].pendingRing.drain_to(pending);
+      // Backward-compatible path if an older producer only filled latest.
+      if (pending.empty() && !cams[i].rawFrame.empty()) {
+        Camera::PendingCapturedFrame one;
+        cams[i].rawFrame.copyTo(one.rawFrame);
+        one.metadata = cams[i].latestFrameMetadata;
+        pending.push_back(std::move(one));
+      }
+    }
+    for (auto & item : pending) {
+      cv::Mat & frame = item.rawFrame;
+      const CapturedFrameMetadata & metadata = item.metadata;
+      if (frame.empty()) {
         continue;
       }
-      cams[i].rawFrame.copyTo(frame);
-      metadata = cams[i].latestFrameMetadata;
-    }
-    if (!ptp_is_new_capture_sequence(
-        last_published_frame_counts_[i], metadata.capture_sequence))
-    {
-      continue;
-    }
-    std_msgs::msg::Header header;
-    header.stamp = rclcpp::Time(
-      ptp_monotonic_to_ros_time_ns(
-        metadata.host_receive_monotonic_ns, monotonic_to_ros_time_offset_ns_));
-    header.frame_id = !camera_frame_ids_.empty() ? camera_frame_ids_[i] :
-      (opened == 1 ? camera_frame_id_ : "cam_" + std::to_string(i) + "_optical_frame");
-    auto msg = cv_bridge::CvImage(header, image_encoding_, frame).toImageMsg();
-    image_pubs_[i]->publish(*msg);
-    published_image_count_.fetch_add(1, std::memory_order_relaxed);
-    last_published_frame_counts_[i] = metadata.capture_sequence;
+      if (!ptp_is_new_capture_sequence(
+          last_published_frame_counts_[i], metadata.capture_sequence))
+      {
+        continue;
+      }
+      std_msgs::msg::Header header;
+      header.stamp = rclcpp::Time(
+        ptp_monotonic_to_ros_time_ns(
+          metadata.host_receive_monotonic_ns, monotonic_to_ros_time_offset_ns_));
+      header.frame_id = !camera_frame_ids_.empty() ? camera_frame_ids_[i] :
+        (opened == 1 ? camera_frame_id_ : "cam_" + std::to_string(i) + "_optical_frame");
+      auto msg = cv_bridge::CvImage(header, image_encoding_, frame).toImageMsg();
+      image_pubs_[i]->publish(*msg);
+      published_image_count_.fetch_add(1, std::memory_order_relaxed);
+      last_published_frame_counts_[i] = metadata.capture_sequence;
 
-    sensor_msgs::msg::CameraInfo info;
-    if (i < static_cast<int>(camera_calibrated_.size()) && camera_calibrated_[i]) {
-      info = camera_infos_[i];
-    } else {
-      fill_uncalibrated_camera_info(
-        info, static_cast<uint32_t>(frame.cols),
-        static_cast<uint32_t>(frame.rows));
-    }
-    info.header = header;
-    info_pubs_[i]->publish(info);
+      sensor_msgs::msg::CameraInfo info;
+      if (i < static_cast<int>(camera_calibrated_.size()) && camera_calibrated_[i]) {
+        info = camera_infos_[i];
+      } else {
+        fill_uncalibrated_camera_info(
+          info, static_cast<uint32_t>(frame.cols),
+          static_cast<uint32_t>(frame.rows));
+      }
+      info.header = header;
+      info_pubs_[i]->publish(info);
 
-    hik_camera_msg::msg::FrameMetadata metadata_msg;
-    metadata_msg.header = header;
-    metadata_msg.camera_name = camera_names_.empty() ?
-      "cam_" + std::to_string(i) : camera_names_[i];
-    metadata_msg.camera_serial = cams[i].serial;
-    metadata_msg.capture_sequence = metadata.capture_sequence;
-    metadata_msg.frame_number = metadata.frame_number;
-    metadata_msg.trigger_index = metadata.trigger_index;
-    metadata_msg.device_timestamp_ns = metadata.device_timestamp_ns;
-    metadata_msg.device_timestamp_ptp_locked =
-      cams[i].ptp_status == "Master" || cams[i].ptp_status == "Slave";
-    metadata_msg.device_timestamp_ros_time_valid = false;
-    metadata_msg.host_receive_monotonic_ns = metadata.host_receive_monotonic_ns;
-    metadata_msg.exposure_time_us = metadata.exposure_time_us;
-    metadata_msg.exposure_time_valid =
-      metadata.exposure_time_source != CapturedFrameMetadata::kValueSourceUnknown;
-    metadata_msg.exposure_time_source = metadata.exposure_time_source;
-    metadata_msg.gain_db = metadata.gain_db;
-    metadata_msg.gain_valid = metadata.gain_source != CapturedFrameMetadata::kValueSourceUnknown;
-    metadata_msg.gain_source = metadata.gain_source;
-    metadata_msg.lost_packet_count = metadata.lost_packet_count;
-    metadata_msg.width = metadata.width;
-    metadata_msg.height = metadata.height;
-    metadata_msg.encoding = image_encoding_;
-    metadata_pubs_[i]->publish(metadata_msg);
+      hik_camera_msg::msg::FrameMetadata metadata_msg;
+      metadata_msg.header = header;
+      metadata_msg.camera_name = camera_names_.empty() ?
+        "cam_" + std::to_string(i) : camera_names_[i];
+      metadata_msg.camera_serial = cams[i].serial;
+      metadata_msg.capture_sequence = metadata.capture_sequence;
+      metadata_msg.frame_number = metadata.frame_number;
+      metadata_msg.trigger_index = metadata.trigger_index;
+      metadata_msg.device_timestamp_ns = metadata.device_timestamp_ns;
+      metadata_msg.device_timestamp_ptp_locked =
+        cams[i].ptp_status == "Master" || cams[i].ptp_status == "Slave";
+      metadata_msg.device_timestamp_ros_time_valid = false;
+      metadata_msg.host_receive_monotonic_ns = metadata.host_receive_monotonic_ns;
+      metadata_msg.exposure_time_us = metadata.exposure_time_us;
+      metadata_msg.exposure_time_valid =
+        metadata.exposure_time_source != CapturedFrameMetadata::kValueSourceUnknown;
+      metadata_msg.exposure_time_source = metadata.exposure_time_source;
+      metadata_msg.gain_db = metadata.gain_db;
+      metadata_msg.gain_valid =
+        metadata.gain_source != CapturedFrameMetadata::kValueSourceUnknown;
+      metadata_msg.gain_source = metadata.gain_source;
+      metadata_msg.lost_packet_count = metadata.lost_packet_count;
+      metadata_msg.width = metadata.width;
+      metadata_msg.height = metadata.height;
+      metadata_msg.encoding = image_encoding_;
+      metadata_pubs_[i]->publish(metadata_msg);
+    }
   }
 }
 

@@ -56,6 +56,33 @@ ros2 launch hik_camera hik_camera.launch.py \
 See [`hik_camera/README.md`](hik_camera/README.md) for parameters, topics,
 Scheduled Action requirements, recording, validation, and replay commands.
 
+## Known buffered-publish limitations
+
+The current buffered ROS publish path is an interim fix for frames being
+overwritten while the main loop is briefly blocked. Each camera keeps a
+bounded 16-frame FIFO and reports its queue depth and overflow count. This
+preserves capture order across short stalls, but it is not a lossless or
+burst-atomic design.
+
+Two implementation limitations remain:
+
+- The grab thread currently copies every Bayer frame into both `rawFrame` and
+  the pending ring. The compatibility copy doubles full-frame memory traffic
+  before ROS message construction and should be removed in favor of writing
+  once into preallocated publish storage.
+- Independent per-camera rings cannot guarantee that all cameras retain the
+  same `trigger_index` when one ring overflows. The production design should
+  use a bounded, preallocated burst pool keyed by `trigger_index`, publish only
+  complete multi-camera bursts, expose high-watermark and incomplete-burst
+  diagnostics, and apply explicit backpressure or fail the active episode on
+  exhaustion.
+
+ROS 2 intra-process ownership transfer or middleware loaned messages may
+remove later transport copies in supported deployments. They do not remove
+the Hik SDK buffer-lifetime boundary by themselves: a buffer returned by
+`MV_CC_GetImageBuffer()` cannot outlive `MV_CC_FreeImageBuffer()` unless the
+SDK and middleware share an explicitly managed buffer pool.
+
 ## Validation status
 
 The staged integration history and real-hardware evidence are recorded in

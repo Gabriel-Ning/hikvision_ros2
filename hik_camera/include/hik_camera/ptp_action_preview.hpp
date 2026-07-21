@@ -76,6 +76,55 @@ struct Camera
   std::mutex frameMtx;
   cv::Mat rawFrame;
   CapturedFrameMetadata latestFrameMetadata;
+  // Grab threads may produce multiple frames while the main loop is blocked
+  // (e.g. PTP clock refresh). Fixed-capacity ring buffer so ROS publish does
+  // not silently skip trigger_index values by overwriting a single "latest".
+  struct PendingCapturedFrame
+  {
+    cv::Mat rawFrame;
+    CapturedFrameMetadata metadata;
+  };
+  static constexpr size_t kPendingRingCapacity = 16;
+  struct PendingFrameRing
+  {
+    PendingCapturedFrame slots[kPendingRingCapacity]{};
+    size_t head = 0;   // next pop
+    size_t tail = 0;   // next push
+    size_t count = 0;
+    uint64_t overflow_drops = 0;
+
+    bool empty() const {return count == 0;}
+    size_t size() const {return count;}
+
+    void push(PendingCapturedFrame && frame)
+    {
+      if (count == kPendingRingCapacity) {
+        // Drop oldest; keep newest contiguous window for publish.
+        head = (head + 1) % kPendingRingCapacity;
+        --count;
+        ++overflow_drops;
+      }
+      slots[tail] = std::move(frame);
+      tail = (tail + 1) % kPendingRingCapacity;
+      ++count;
+    }
+
+    // Drain in FIFO order into out (caller publishes then clears).
+    void drain_to(std::vector<PendingCapturedFrame> & out)
+    {
+      out.clear();
+      out.reserve(count);
+      while (count > 0) {
+        out.push_back(std::move(slots[head]));
+        slots[head] = PendingCapturedFrame{};
+        head = (head + 1) % kPendingRingCapacity;
+        --count;
+      }
+      head = 0;
+      tail = 0;
+    }
+  };
+  PendingFrameRing pendingRing;
 
   std::mutex displayMtx;
   cv::Mat displayFrame;

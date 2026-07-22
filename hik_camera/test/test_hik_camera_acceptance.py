@@ -31,7 +31,8 @@ def metadata(stamp, trigger, device_time, name, serial):
     """Create a valid metadata message for one camera."""
     return types.SimpleNamespace(
         header=header(stamp), capture_sequence=trigger,
-        trigger_index=trigger, device_timestamp_ns=device_time,
+        trigger_index=trigger, frame_number=trigger + 16,
+        device_timestamp_ns=device_time,
         lost_packet_count=0, device_timestamp_ptp_locked=True,
         width=2, height=2, encoding='bayer_rggb8',
         camera_name=name, camera_serial=serial)
@@ -72,3 +73,43 @@ def test_driver_drop_counter_fails_acceptance():
 
     assert report['result'] == 'FAIL'
     assert any('non-zero driver error counters' in error for error in report['errors'])
+
+
+def test_open_callback_boundary_is_trimmed():
+    """A final metadata callback without its image/info is an open boundary."""
+    monitor = MODULE.AcceptanceMonitor(arguments(), ['/cameras/a', '/cameras/b'])
+    for trigger in range(1, 5):
+        stamp = trigger * 100_000_000
+        for prefix, offset in (('/cameras/a', 0), ('/cameras/b', 10_000)):
+            image = types.SimpleNamespace(
+                header=header(stamp), data=bytes(4), step=2, height=2,
+                width=2, encoding='bayer_rggb8')
+            info = types.SimpleNamespace(header=header(stamp), width=2, height=2)
+            monitor.on_image(prefix, image)
+            monitor.on_info(prefix, info)
+            monitor.on_metadata(
+                prefix, metadata(stamp, trigger, trigger * 100_000_000 + offset,
+                                 prefix.rsplit('/', 1)[-1], f'serial-{prefix[-1]}'))
+    monitor.on_metadata(
+        '/cameras/a', metadata(500_000_000, 5, 500_000_000, 'a', 'serial-a'))
+    monitor.statistics_samples = 1
+    monitor.burst_events = 4
+    monitor.last_action_fps = 10.0
+    monitor.last_effective_fps = 10.0
+
+    report = monitor.report()
+
+    assert report['result'] == 'PASS'
+    assert report['bursts']['common_last_trigger_index'] == 4
+
+
+def test_changed_frame_trigger_offset_fails():
+    """A frame/trigger association change is a production failure."""
+    monitor = MODULE.AcceptanceMonitor(arguments(), ['/cameras/a', '/cameras/b'])
+    first = metadata(100_000_000, 1, 100_000_000, 'a', 'serial-a')
+    second = metadata(200_000_000, 2, 200_000_000, 'a', 'serial-a')
+    second.frame_number += 1
+    monitor.on_metadata('/cameras/a', first)
+    monitor.on_metadata('/cameras/a', second)
+
+    assert monitor.states['/cameras/a']['errors']['unstable_frame_trigger_offset'] == 1

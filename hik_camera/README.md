@@ -157,16 +157,27 @@ ros2 run hik_camera hik_camera_acceptance.py \
 
 Acceptance requires all eight `Image`, `CameraInfo`, and `FrameMetadata`
 streams to have matching headers and formats; full image payloads; consecutive
-capture and trigger indices; stable identities; zero lost packets; PTP-locked
-timestamps; complete cross-camera bursts; at least 98% of the configured
-rate; at most 50 us device-timestamp spread; correct PTP topology; and zero
-Action, burst, queue-drop, late-frame, or duplicate-frame errors. The script
-prints and writes a JSON report and returns nonzero on failure.
+capture, frame, and trigger indices; a stable per-camera
+`frame_number - trigger_index` offset; stable identities; zero lost packets;
+PTP-locked timestamps; complete cross-camera bursts; at least 98% of the
+configured rate; at most 50 us device-timestamp spread; correct PTP topology;
+and zero Action, burst, queue-drop, late-frame, or duplicate-frame errors. The
+script prints and writes a JSON report and returns nonzero on failure. It trims
+only the open callback boundary at startup/shutdown; missing data inside the
+closed common trigger interval remains a hard failure.
 
 This is intentionally an end-to-end subscriber load test: at `640x480@60`,
 the monitor consumes all eight raw streams (about 147 MB/s) in addition to the
 driver's normal serialization work. Episode recording is tested only after
 this gate passes.
+
+Distributed acceptance on 2026-07-22 passed from a separate DDS subscriber
+host for both production profiles. `1080x720@30` completed 1800/1800 bursts in
+60 seconds with max spread 13.442 us. `640x480@60` completed 3600/3600 bursts
+in 60 seconds with max spread 13.376 us. Both runs had exact configured rates,
+strict `1 Master + 7 Slave`, queue high watermark 1, stable frame/trigger
+offsets, and zero Action, burst, packet, queue, late-frame, duplicate-frame,
+or UDP socket-buffer errors.
 
 ## Reference episode recording and replay
 

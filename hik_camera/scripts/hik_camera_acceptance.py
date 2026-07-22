@@ -93,7 +93,8 @@ class AcceptanceMonitor:
                 'images': {}, 'infos': {}, 'metadata': {},
                 'last_image_stamp': None, 'last_info_stamp': None,
                 'last_metadata_stamp': None, 'last_capture': None,
-                'last_trigger': None, 'last_device': None,
+                'last_trigger': None, 'last_frame': None, 'last_device': None,
+                'frame_trigger_offset': None,
                 'serials': set(), 'names': set(),
                 'errors': collections.Counter(),
             }
@@ -143,6 +144,14 @@ class AcceptanceMonitor:
         if (state['last_trigger'] is not None and
                 message.trigger_index != state['last_trigger'] + 1):
             self.mark_error(state, 'non_consecutive_trigger_index')
+        if (state['last_frame'] is not None and
+                message.frame_number != state['last_frame'] + 1):
+            self.mark_error(state, 'non_consecutive_frame_number')
+        frame_trigger_offset = int(message.frame_number) - int(message.trigger_index)
+        if state['frame_trigger_offset'] is None:
+            state['frame_trigger_offset'] = frame_trigger_offset
+        elif frame_trigger_offset != state['frame_trigger_offset']:
+            self.mark_error(state, 'unstable_frame_trigger_offset')
         if (state['last_device'] is not None and
                 message.device_timestamp_ns <= state['last_device']):
             self.mark_error(state, 'non_monotonic_device_timestamp')
@@ -158,6 +167,7 @@ class AcceptanceMonitor:
         state['last_metadata_stamp'] = stamp
         state['last_capture'] = message.capture_sequence
         state['last_trigger'] = message.trigger_index
+        state['last_frame'] = message.frame_number
         state['last_device'] = message.device_timestamp_ns
         state['serials'].add(message.camera_serial)
         state['names'].add(message.camera_name)
@@ -191,7 +201,13 @@ class AcceptanceMonitor:
     def report(self):
         errors = []
         cameras = {}
-        trigger_sets = [set(state['metadata']) for state in self.states.values()]
+        trigger_sets = []
+        for state in self.states.values():
+            complete_triggers = {
+                trigger for trigger, (stamp, _) in state['metadata'].items()
+                if stamp in state['images'] and stamp in state['infos']
+            }
+            trigger_sets.append(complete_triggers)
         if any(not values for values in trigger_sets):
             common_first, common_last = 1, 0
         else:
@@ -238,6 +254,7 @@ class AcceptanceMonitor:
                 'effective_hz': effective_hz,
                 'camera_name': next(iter(state['names']), ''),
                 'camera_serial': next(iter(state['serials']), ''),
+                'frame_trigger_offset': state['frame_trigger_offset'],
                 'errors': dict(state['errors']),
             }
 

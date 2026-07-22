@@ -10,3 +10,9 @@ uint64 bursts_ok
 uint64 bursts_miss
 uint64 actions_sent
 uint64 action_fail
+uint32 publish_queue_depth
+uint32 publish_queue_high_watermark
+uint64 publish_bursts_dropped_incomplete
+uint64 publish_bursts_dropped_complete
+uint64 publish_late_frames
+uint64 publish_duplicate_frames

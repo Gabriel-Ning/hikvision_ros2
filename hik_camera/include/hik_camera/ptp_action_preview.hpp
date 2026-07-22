@@ -6,10 +6,13 @@
 #include <opencv2/videoio.hpp>
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <iterator>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -50,6 +53,58 @@ struct CapturedFrameMetadata
   uint32_t height = 0;
 };
 
+struct PendingCapturedFrame
+{
+  cv::Mat raw_frame;
+  CapturedFrameMetadata metadata;
+};
+
+struct CapturedBurst
+{
+  uint64_t trigger_index = 0;
+  std::vector<PendingCapturedFrame> frames;
+  size_t frame_count = 0;
+};
+
+struct BurstQueueStatistics
+{
+  size_t depth = 0;
+  size_t high_watermark = 0;
+  uint64_t dropped_incomplete = 0;
+  uint64_t dropped_complete = 0;
+  uint64_t late_frames = 0;
+  uint64_t duplicate_frames = 0;
+};
+
+class BurstFrameQueue
+{
+public:
+  static constexpr size_t kCapacity = 16;
+
+  explicit BurstFrameQueue(size_t camera_count, size_t capacity = kCapacity);
+  bool push(int camera_index, PendingCapturedFrame frame);
+  bool wait_pop(CapturedBurst & burst);
+  bool try_pop(CapturedBurst & burst);
+  void reset();
+  void reset_statistics();
+  void stop();
+  BurstQueueStatistics statistics() const;
+
+private:
+  bool pop_complete_locked(CapturedBurst & burst);
+  bool is_retired_locked(uint64_t trigger_index) const;
+  void retire_locked(uint64_t trigger_index);
+
+  const size_t camera_count_;
+  const size_t capacity_;
+  mutable std::mutex mutex_;
+  std::condition_variable ready_;
+  std::deque<CapturedBurst> bursts_;
+  std::deque<uint64_t> retired_;
+  bool stopped_ = false;
+  BurstQueueStatistics statistics_;
+};
+
 struct Camera
 {
   void * handle = nullptr;
@@ -59,6 +114,7 @@ struct Camera
   std::string serial;
   std::string ip;
   std::string ptp_status;
+  std::atomic<bool> ptp_locked{false};
   float exposure_time_readback_us = 0.0F;
   float gain_readback_db = 0.0F;
 
@@ -72,59 +128,6 @@ struct Camera
   int64_t last_delta_us = 0;
   static constexpr size_t kFrameHistSize = 8192;
   FrameTimingEntry frame_hist[kFrameHistSize]{};
-
-  std::mutex frameMtx;
-  cv::Mat rawFrame;
-  CapturedFrameMetadata latestFrameMetadata;
-  // Grab threads may produce multiple frames while the main loop is blocked
-  // (e.g. PTP clock refresh). Fixed-capacity ring buffer so ROS publish does
-  // not silently skip trigger_index values by overwriting a single "latest".
-  struct PendingCapturedFrame
-  {
-    cv::Mat rawFrame;
-    CapturedFrameMetadata metadata;
-  };
-  static constexpr size_t kPendingRingCapacity = 16;
-  struct PendingFrameRing
-  {
-    PendingCapturedFrame slots[kPendingRingCapacity]{};
-    size_t head = 0;   // next pop
-    size_t tail = 0;   // next push
-    size_t count = 0;
-    uint64_t overflow_drops = 0;
-
-    bool empty() const {return count == 0;}
-    size_t size() const {return count;}
-
-    void push(PendingCapturedFrame && frame)
-    {
-      if (count == kPendingRingCapacity) {
-        // Drop oldest; keep newest contiguous window for publish.
-        head = (head + 1) % kPendingRingCapacity;
-        --count;
-        ++overflow_drops;
-      }
-      slots[tail] = std::move(frame);
-      tail = (tail + 1) % kPendingRingCapacity;
-      ++count;
-    }
-
-    // Drain in FIFO order into out (caller publishes then clears).
-    void drain_to(std::vector<PendingCapturedFrame> & out)
-    {
-      out.clear();
-      out.reserve(count);
-      while (count > 0) {
-        out.push_back(std::move(slots[head]));
-        slots[head] = PendingCapturedFrame{};
-        head = (head + 1) % kPendingRingCapacity;
-        --count;
-      }
-      head = 0;
-      tail = 0;
-    }
-  };
-  PendingFrameRing pendingRing;
 
   std::mutex displayMtx;
   cv::Mat displayFrame;
@@ -179,12 +182,13 @@ struct ActionContext
   int action_ack_ms = 0;
   int action_time_enable = 0;
   int action_lead_ms = 20;
-  int action_clock_refresh_sec = 10;
   bool scheduled_action_required = false;
+  bool display_enable = true;
   void * ptp_master_handle = nullptr;
   std::atomic<int64_t> ptp_host_offset_ns{std::numeric_limits<int64_t>::min()};
   PerfState * perf = nullptr;
   FrameProfileWriter * profiler = nullptr;
+  std::shared_ptr<BurstFrameQueue> publish_queue;
   std::mutex pending_mtx;
   std::deque<PendingBurst> pending;
   std::vector<MV_ACTION_CMD_RESULT> ack_results;
@@ -287,6 +291,7 @@ struct RosHooks
   std::function<void(const MainLoopSnapshot &)> on_main_loop_tick;
   std::function<void(const BurstEvent &)> on_burst;
   std::function<void(const AcquisitionSession &)> on_session_started;
+  std::function<void()> on_session_stopping;
 
   std::atomic<bool> request_quit{false};
   std::atomic<bool> request_start_recording{false};

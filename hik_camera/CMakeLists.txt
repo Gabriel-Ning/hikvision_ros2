@@ -89,6 +89,7 @@ install(DIRECTORY launch config
   DESTINATION share/${PROJECT_NAME}
 )
 install(PROGRAMS
+  scripts/hik_camera_acceptance.py
   scripts/hik_episode_record.py
   scripts/hik_episode_validate.py
   DESTINATION lib/${PROJECT_NAME}
@@ -97,6 +98,7 @@ install(PROGRAMS
 if(BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)
   find_package(ament_cmake_gtest REQUIRED)
+  find_package(ament_cmake_pytest REQUIRED)
   set(ament_cmake_copyright_FOUND TRUE)
   set(ament_cmake_cpplint_FOUND TRUE)
   ament_lint_auto_find_test_dependencies()
@@ -105,6 +107,10 @@ if(BUILD_TESTING)
     test/hik_camera_core_test.cpp
   )
   target_link_libraries(hik_camera_core_test ptp_action_core)
+
+  ament_add_pytest_test(hik_camera_acceptance_test
+    test/test_hik_camera_acceptance.py
+  )
 
   add_executable(hik_camera_topic_probe
     test/hik_camera_topic_probe.cpp

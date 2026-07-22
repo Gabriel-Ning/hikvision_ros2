@@ -143,6 +143,11 @@ RosBridge::RosBridge(const rclcpp::Node::SharedPtr & node)
   setup_diagnostics();
 }
 
+RosBridge::~RosBridge()
+{
+  stop_publish_worker();
+}
+
 PtpConfig RosBridge::load_config_from_params() const
 {
   PtpConfig cfg;
@@ -218,11 +223,15 @@ RosHooks & RosBridge::make_hooks()
   hooks_.on_session_started = [self](const AcquisitionSession & session) {
     self->bind_session(session);
   };
+  hooks_.on_session_stopping = [self]() {
+    self->stop_publish_worker();
+  };
   return hooks_;
 }
 
 void RosBridge::bind_session(AcquisitionSession session)
 {
+  stop_publish_worker();
   std::lock_guard<std::mutex> lk(session_mtx_);
   session_ = std::move(session);
   save_directory_ = session_.save_directory;
@@ -290,6 +299,7 @@ void RosBridge::bind_session(AcquisitionSession session)
       node_->create_publisher<hik_camera_msg::msg::FrameMetadata>(
         prefix + "/metadata", rclcpp::SensorDataQoS()));
   }
+  start_publish_worker();
 }
 
 void RosBridge::handle_stop_capture(
@@ -364,8 +374,6 @@ void RosBridge::on_burst(const BurstEvent & ev)
 
 void RosBridge::on_main_loop_tick(const MainLoopSnapshot & snap)
 {
-  publish_camera_images(*snap.cams, snap.opened);
-
   if (!latency_statistics_enable_ || !snap.perf) {
     return;
   }
@@ -393,81 +401,107 @@ void RosBridge::on_main_loop_tick(const MainLoopSnapshot & snap)
   }
 }
 
-void RosBridge::publish_camera_images(std::vector<Camera> & cams, int opened)
+void RosBridge::start_publish_worker()
+{
+  if (!session_.actx || !session_.actx->publish_queue || !session_.cams) {
+    return;
+  }
+  auto queue = session_.actx->publish_queue;
+  auto * cams = session_.cams;
+  const int opened = session_.opened;
+  publish_worker_ = std::thread(
+    [this, queue, cams, opened]() {
+      CapturedBurst burst;
+      while (queue->wait_pop(burst)) {
+        publish_burst(std::move(burst), *cams, opened);
+        burst = CapturedBurst{};
+      }
+    });
+}
+
+void RosBridge::stop_publish_worker()
+{
+  if (!publish_worker_.joinable()) {
+    return;
+  }
+  std::shared_ptr<BurstFrameQueue> queue;
+  {
+    std::lock_guard<std::mutex> lk(session_mtx_);
+    if (session_.actx) {
+      queue = session_.actx->publish_queue;
+    }
+  }
+  if (queue) {
+    queue->stop();
+  }
+  publish_worker_.join();
+}
+
+void RosBridge::publish_burst(CapturedBurst burst, std::vector<Camera> & cams, int opened)
 {
   for (int i = 0; i < opened && i < static_cast<int>(image_pubs_.size()); ++i) {
-    std::vector<Camera::PendingCapturedFrame> pending;
+    if (static_cast<size_t>(i) >= burst.frames.size()) {
+      return;
+    }
+    auto & item = burst.frames[i];
+    cv::Mat & frame = item.raw_frame;
+    const CapturedFrameMetadata & metadata = item.metadata;
+    if (frame.empty()) {
+      continue;
+    }
+    if (!ptp_is_new_capture_sequence(
+        last_published_frame_counts_[i], metadata.capture_sequence))
     {
-      std::lock_guard<std::mutex> lk(cams[i].frameMtx);
-      cams[i].pendingRing.drain_to(pending);
-      // Backward-compatible path if an older producer only filled latest.
-      if (pending.empty() && !cams[i].rawFrame.empty()) {
-        Camera::PendingCapturedFrame one;
-        cams[i].rawFrame.copyTo(one.rawFrame);
-        one.metadata = cams[i].latestFrameMetadata;
-        pending.push_back(std::move(one));
-      }
+      continue;
     }
-    for (auto & item : pending) {
-      cv::Mat & frame = item.rawFrame;
-      const CapturedFrameMetadata & metadata = item.metadata;
-      if (frame.empty()) {
-        continue;
-      }
-      if (!ptp_is_new_capture_sequence(
-          last_published_frame_counts_[i], metadata.capture_sequence))
-      {
-        continue;
-      }
-      std_msgs::msg::Header header;
-      header.stamp = rclcpp::Time(
-        ptp_monotonic_to_ros_time_ns(
-          metadata.host_receive_monotonic_ns, monotonic_to_ros_time_offset_ns_));
-      header.frame_id = !camera_frame_ids_.empty() ? camera_frame_ids_[i] :
-        (opened == 1 ? camera_frame_id_ : "cam_" + std::to_string(i) + "_optical_frame");
-      auto msg = cv_bridge::CvImage(header, image_encoding_, frame).toImageMsg();
-      image_pubs_[i]->publish(*msg);
-      published_image_count_.fetch_add(1, std::memory_order_relaxed);
-      last_published_frame_counts_[i] = metadata.capture_sequence;
+    std_msgs::msg::Header header;
+    header.stamp = rclcpp::Time(
+      ptp_monotonic_to_ros_time_ns(
+        metadata.host_receive_monotonic_ns, monotonic_to_ros_time_offset_ns_));
+    header.frame_id = !camera_frame_ids_.empty() ? camera_frame_ids_[i] :
+      (opened == 1 ? camera_frame_id_ : "cam_" + std::to_string(i) + "_optical_frame");
+    auto msg = cv_bridge::CvImage(header, image_encoding_, frame).toImageMsg();
+    image_pubs_[i]->publish(*msg);
+    published_image_count_.fetch_add(1, std::memory_order_relaxed);
+    last_published_frame_counts_[i] = metadata.capture_sequence;
 
-      sensor_msgs::msg::CameraInfo info;
-      if (i < static_cast<int>(camera_calibrated_.size()) && camera_calibrated_[i]) {
-        info = camera_infos_[i];
-      } else {
-        fill_uncalibrated_camera_info(
-          info, static_cast<uint32_t>(frame.cols),
-          static_cast<uint32_t>(frame.rows));
-      }
-      info.header = header;
-      info_pubs_[i]->publish(info);
-
-      hik_camera_msg::msg::FrameMetadata metadata_msg;
-      metadata_msg.header = header;
-      metadata_msg.camera_name = camera_names_.empty() ?
-        "cam_" + std::to_string(i) : camera_names_[i];
-      metadata_msg.camera_serial = cams[i].serial;
-      metadata_msg.capture_sequence = metadata.capture_sequence;
-      metadata_msg.frame_number = metadata.frame_number;
-      metadata_msg.trigger_index = metadata.trigger_index;
-      metadata_msg.device_timestamp_ns = metadata.device_timestamp_ns;
-      metadata_msg.device_timestamp_ptp_locked =
-        cams[i].ptp_status == "Master" || cams[i].ptp_status == "Slave";
-      metadata_msg.device_timestamp_ros_time_valid = false;
-      metadata_msg.host_receive_monotonic_ns = metadata.host_receive_monotonic_ns;
-      metadata_msg.exposure_time_us = metadata.exposure_time_us;
-      metadata_msg.exposure_time_valid =
-        metadata.exposure_time_source != CapturedFrameMetadata::kValueSourceUnknown;
-      metadata_msg.exposure_time_source = metadata.exposure_time_source;
-      metadata_msg.gain_db = metadata.gain_db;
-      metadata_msg.gain_valid =
-        metadata.gain_source != CapturedFrameMetadata::kValueSourceUnknown;
-      metadata_msg.gain_source = metadata.gain_source;
-      metadata_msg.lost_packet_count = metadata.lost_packet_count;
-      metadata_msg.width = metadata.width;
-      metadata_msg.height = metadata.height;
-      metadata_msg.encoding = image_encoding_;
-      metadata_pubs_[i]->publish(metadata_msg);
+    sensor_msgs::msg::CameraInfo info;
+    if (i < static_cast<int>(camera_calibrated_.size()) && camera_calibrated_[i]) {
+      info = camera_infos_[i];
+    } else {
+      fill_uncalibrated_camera_info(
+        info, static_cast<uint32_t>(frame.cols),
+        static_cast<uint32_t>(frame.rows));
     }
+    info.header = header;
+    info_pubs_[i]->publish(info);
+
+    hik_camera_msg::msg::FrameMetadata metadata_msg;
+    metadata_msg.header = header;
+    metadata_msg.camera_name = camera_names_.empty() ?
+      "cam_" + std::to_string(i) : camera_names_[i];
+    metadata_msg.camera_serial = cams[i].serial;
+    metadata_msg.capture_sequence = metadata.capture_sequence;
+    metadata_msg.frame_number = metadata.frame_number;
+    metadata_msg.trigger_index = metadata.trigger_index;
+    metadata_msg.device_timestamp_ns = metadata.device_timestamp_ns;
+    metadata_msg.device_timestamp_ptp_locked =
+      cams[i].ptp_locked.load(std::memory_order_acquire);
+    metadata_msg.device_timestamp_ros_time_valid = false;
+    metadata_msg.host_receive_monotonic_ns = metadata.host_receive_monotonic_ns;
+    metadata_msg.exposure_time_us = metadata.exposure_time_us;
+    metadata_msg.exposure_time_valid =
+      metadata.exposure_time_source != CapturedFrameMetadata::kValueSourceUnknown;
+    metadata_msg.exposure_time_source = metadata.exposure_time_source;
+    metadata_msg.gain_db = metadata.gain_db;
+    metadata_msg.gain_valid =
+      metadata.gain_source != CapturedFrameMetadata::kValueSourceUnknown;
+    metadata_msg.gain_source = metadata.gain_source;
+    metadata_msg.lost_packet_count = metadata.lost_packet_count;
+    metadata_msg.width = metadata.width;
+    metadata_msg.height = metadata.height;
+    metadata_msg.encoding = image_encoding_;
+    metadata_pubs_[i]->publish(metadata_msg);
   }
 }
 
@@ -518,6 +552,16 @@ void RosBridge::publish_statistics(
   msg.sync.actions_sent = actions_sent;
   msg.sync.action_fail = action_fail;
   msg.sync.burst_ok_rate = bursts > 0 ? 100.0 * bursts_ok / bursts : 0.0;
+  if (snap.actx && snap.actx->publish_queue) {
+    const BurstQueueStatistics queue_stats = snap.actx->publish_queue->statistics();
+    msg.sync.publish_queue_depth = static_cast<uint32_t>(queue_stats.depth);
+    msg.sync.publish_queue_high_watermark =
+      static_cast<uint32_t>(queue_stats.high_watermark);
+    msg.sync.publish_bursts_dropped_incomplete = queue_stats.dropped_incomplete;
+    msg.sync.publish_bursts_dropped_complete = queue_stats.dropped_complete;
+    msg.sync.publish_late_frames = queue_stats.late_frames;
+    msg.sync.publish_duplicate_frames = queue_stats.duplicate_frames;
+  }
 
   msg.latency.spread_us_last = spread_last;
   msg.latency.spread_us_p50 = spread_p50;
@@ -602,9 +646,32 @@ void RosBridge::produce_diagnostics(diagnostic_updater::DiagnosticStatusWrapper 
   stat.add("ros_images_published", static_cast<int>(published));
   stat.add("ros_image_publish_rate_hz", image_publish_rate_);
 
-  stat.summary(
-    diagnostic_msgs::msg::DiagnosticStatus::OK,
-    "capturing");
+  BurstQueueStatistics queue_stats;
+  if (session_.actx && session_.actx->publish_queue) {
+    queue_stats = session_.actx->publish_queue->statistics();
+  }
+  stat.add("publish_queue_depth", static_cast<int>(queue_stats.depth));
+  stat.add("publish_queue_high_watermark", static_cast<int>(queue_stats.high_watermark));
+  stat.add(
+    "publish_bursts_dropped_incomplete",
+    static_cast<int64_t>(queue_stats.dropped_incomplete));
+  stat.add(
+    "publish_bursts_dropped_complete",
+    static_cast<int64_t>(queue_stats.dropped_complete));
+  stat.add("publish_late_frames", static_cast<int64_t>(queue_stats.late_frames));
+  stat.add("publish_duplicate_frames", static_cast<int64_t>(queue_stats.duplicate_frames));
+
+  if (queue_stats.dropped_incomplete > 0 || queue_stats.dropped_complete > 0) {
+    stat.summary(
+      diagnostic_msgs::msg::DiagnosticStatus::ERROR,
+      "capture burst loss detected");
+  } else if (queue_stats.late_frames > 0 || queue_stats.duplicate_frames > 0) {
+    stat.summary(
+      diagnostic_msgs::msg::DiagnosticStatus::WARN,
+      "unexpected capture frames detected");
+  } else {
+    stat.summary(diagnostic_msgs::msg::DiagnosticStatus::OK, "capturing");
+  }
 }
 
 }  // namespace hik_camera

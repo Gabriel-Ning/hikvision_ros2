@@ -113,8 +113,10 @@ ros2 launch hik_camera hik_camera.launch.py \
 `inter_packet_delay_us` is converted to `GevSCPD` using each camera's reported
 `GevTimestampTickFrequency`. `frame_transmission_delay_step_us` optionally maps
 camera index to `GevSCFTD`; it is zero in the validated profile.
-`action_clock_refresh_sec` bounds host/PTP oscillator drift without blocking
-Action Command transmission.
+When Scheduled Action is enabled, `action_clock_refresh_sec` periodically
+remeasures the host-monotonic/PTP-clock offset to bound oscillator drift. The
+refresh runs outside both Action Command transmission and ROS publishing. It
+has no effect on immediate Action mode.
 
 For the eight-camera 60 Hz profile:
 
@@ -137,6 +139,34 @@ ros2 launch hik_camera hik_camera.launch.py \
 An empty `camera_calibration_url` publishes explicitly uncalibrated
 `CameraInfo` (`K[0] == 0.0`). Use a `file://` or `package://` calibration URL;
 the driver never fabricates focal lengths.
+
+## Production node acceptance
+
+Validate the live eight-camera acquisition and ROS publishing path before
+testing any recorder. Start the driver with `multi_camera_60.yaml`, wait for
+the `1 Master + 7 Slave` PTP topology, then run:
+
+```bash
+ros2 run hik_camera hik_camera_acceptance.py \
+  --config $(ros2 pkg prefix hik_camera)/share/hik_camera/config/multi_camera_60.yaml \
+  --duration 30 \
+  --max-spread-us 50 \
+  --max-queue-high-watermark 8 \
+  --report /tmp/hik_camera_acceptance.json
+```
+
+Acceptance requires all eight `Image`, `CameraInfo`, and `FrameMetadata`
+streams to have matching headers and formats; full image payloads; consecutive
+capture and trigger indices; stable identities; zero lost packets; PTP-locked
+timestamps; complete cross-camera bursts; at least 98% of the configured
+rate; at most 50 us device-timestamp spread; correct PTP topology; and zero
+Action, burst, queue-drop, late-frame, or duplicate-frame errors. The script
+prints and writes a JSON report and returns nonzero on failure.
+
+This is intentionally an end-to-end subscriber load test: at `640x480@60`,
+the monitor consumes all eight raw streams (about 147 MB/s) in addition to the
+driver's normal serialization work. Episode recording is tested only after
+this gate passes.
 
 ## Reference episode recording and replay
 

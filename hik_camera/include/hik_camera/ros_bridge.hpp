@@ -20,6 +20,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace hik_camera
@@ -29,6 +30,7 @@ class RosBridge : public std::enable_shared_from_this<RosBridge>
 {
 public:
   explicit RosBridge(const rclcpp::Node::SharedPtr & node);
+  ~RosBridge();
 
   PtpConfig load_config_from_params() const;
   RosHooks & make_hooks();
@@ -62,7 +64,9 @@ private:
     const MainLoopSnapshot & snap,
     const std::vector<double> & spread_ok,
     const std::vector<double> & burst_ms);
-  void publish_camera_images(std::vector<Camera> & cams, int opened);
+  void publish_burst(CapturedBurst burst, std::vector<Camera> & cams, int opened);
+  void start_publish_worker();
+  void stop_publish_worker();
   void setup_diagnostics();
   void produce_diagnostics(diagnostic_updater::DiagnosticStatusWrapper & stat);
 
@@ -70,6 +74,7 @@ private:
   RosHooks hooks_;
   AcquisitionSession session_;
   std::mutex session_mtx_;
+  std::thread publish_worker_;
 
   rclcpp::Publisher<hik_camera_msg::msg::CameraStatistics>::SharedPtr stats_pub_;
   rclcpp::Publisher<hik_camera_msg::msg::BurstStatistics>::SharedPtr burst_pub_;

@@ -56,26 +56,24 @@ ros2 launch hik_camera hik_camera.launch.py \
 See [`hik_camera/README.md`](hik_camera/README.md) for parameters, topics,
 Scheduled Action requirements, recording, validation, and replay commands.
 
-## Known buffered-publish limitations
+## Burst-atomic ROS publishing
 
-The current buffered ROS publish path is an interim fix for frames being
-overwritten while the main loop is briefly blocked. Each camera keeps a
-bounded 16-frame FIFO and reports its queue depth and overflow count. This
-preserves capture order across short stalls, but it is not a lossless or
-burst-atomic design.
+The ROS path uses one bounded, shared queue keyed by the camera-provided
+`trigger_index`. Grab threads copy each SDK-owned Bayer payload once into its
+queued frame and submit it to the corresponding burst. A dedicated publisher
+thread releases a burst only after every configured camera is present, and it
+preserves trigger order even when a newer burst completes first.
 
-Two implementation limitations remain:
+Capacity pressure retires the oldest burst as one unit; independent camera
+frames are never dropped from different trigger windows. Late and duplicate
+frames, incomplete/complete burst drops, current depth, and high watermark are
+published in `CameraStatistics.sync` and ROS diagnostics. Any burst drop raises
+diagnostic `ERROR`, so recording orchestration must reject that acquisition.
+Warm-up frames and counters are cleared before the acquisition session starts.
 
-- The grab thread currently copies every Bayer frame into both `rawFrame` and
-  the pending ring. The compatibility copy doubles full-frame memory traffic
-  before ROS message construction and should be removed in favor of writing
-  once into preallocated publish storage.
-- Independent per-camera rings cannot guarantee that all cameras retain the
-  same `trigger_index` when one ring overflows. The production design should
-  use a bounded, preallocated burst pool keyed by `trigger_index`, publish only
-  complete multi-camera bursts, expose high-watermark and incomplete-burst
-  diagnostics, and apply explicit backpressure or fail the active episode on
-  exhaustion.
+The queue bounds retained image memory but OpenCV still allocates its payload
+when the SDK frame is copied. A future fixed payload allocator may reduce
+allocator jitter; it does not change the burst-integrity contract.
 
 ROS 2 intra-process ownership transfer or middleware loaned messages may
 remove later transport copies in supported deployments. They do not remove

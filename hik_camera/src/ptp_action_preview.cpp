@@ -58,6 +58,143 @@
 namespace hik_camera
 {
 
+BurstFrameQueue::BurstFrameQueue(size_t camera_count, size_t capacity)
+: camera_count_(camera_count), capacity_(std::max<size_t>(1, capacity))
+{
+}
+
+bool BurstFrameQueue::is_retired_locked(uint64_t trigger_index) const
+{
+  return std::find(retired_.begin(), retired_.end(), trigger_index) != retired_.end();
+}
+
+void BurstFrameQueue::retire_locked(uint64_t trigger_index)
+{
+  retired_.push_back(trigger_index);
+  while (retired_.size() > capacity_ * 2) {
+    retired_.pop_front();
+  }
+}
+
+bool BurstFrameQueue::push(int camera_index, PendingCapturedFrame frame)
+{
+  if (camera_index < 0 || static_cast<size_t>(camera_index) >= camera_count_) {
+    return false;
+  }
+  if (frame.raw_frame.empty()) {
+    return false;
+  }
+  const uint64_t trigger_index = frame.metadata.trigger_index;
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (stopped_ || is_retired_locked(trigger_index)) {
+    ++statistics_.late_frames;
+    return false;
+  }
+  auto it = std::find_if(
+    bursts_.begin(), bursts_.end(), [trigger_index](const CapturedBurst & candidate) {
+      return candidate.trigger_index == trigger_index;
+    });
+  if (it == bursts_.end()) {
+    if (bursts_.size() >= capacity_) {
+      CapturedBurst & dropped = bursts_.front();
+      if (dropped.frame_count == camera_count_) {
+        ++statistics_.dropped_complete;
+      } else {
+        ++statistics_.dropped_incomplete;
+      }
+      retire_locked(dropped.trigger_index);
+      bursts_.pop_front();
+    }
+    CapturedBurst burst;
+    burst.trigger_index = trigger_index;
+    burst.frames.resize(camera_count_);
+    bursts_.push_back(std::move(burst));
+    it = std::prev(bursts_.end());
+  }
+  const size_t index = static_cast<size_t>(camera_index);
+  if (!it->frames[index].raw_frame.empty()) {
+    ++statistics_.duplicate_frames;
+    return false;
+  }
+  it->frames[index] = std::move(frame);
+  ++it->frame_count;
+  statistics_.high_watermark = std::max(statistics_.high_watermark, bursts_.size());
+  if (it->frame_count == camera_count_) {
+    ready_.notify_one();
+  }
+  return true;
+}
+
+bool BurstFrameQueue::pop_complete_locked(CapturedBurst & burst)
+{
+  if (bursts_.empty() || bursts_.front().frame_count != camera_count_) {
+    return false;
+  }
+  retire_locked(bursts_.front().trigger_index);
+  burst = std::move(bursts_.front());
+  bursts_.pop_front();
+  return true;
+}
+
+bool BurstFrameQueue::wait_pop(CapturedBurst & burst)
+{
+  std::unique_lock<std::mutex> lock(mutex_);
+  ready_.wait(
+    lock, [this]() {
+      return stopped_ ||
+             (!bursts_.empty() && bursts_.front().frame_count == camera_count_);
+    });
+  return pop_complete_locked(burst);
+}
+
+bool BurstFrameQueue::try_pop(CapturedBurst & burst)
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  return pop_complete_locked(burst);
+}
+
+void BurstFrameQueue::reset()
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  bursts_.clear();
+  retired_.clear();
+  stopped_ = false;
+  statistics_ = BurstQueueStatistics{};
+}
+
+void BurstFrameQueue::reset_statistics()
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  statistics_ = BurstQueueStatistics{};
+  statistics_.high_watermark = bursts_.size();
+}
+
+void BurstFrameQueue::stop()
+{
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    stopped_ = true;
+    for (auto it = bursts_.begin(); it != bursts_.end(); ) {
+      if (it->frame_count != camera_count_) {
+        ++statistics_.dropped_incomplete;
+        retire_locked(it->trigger_index);
+        it = bursts_.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+  ready_.notify_all();
+}
+
+BurstQueueStatistics BurstFrameQueue::statistics() const
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  BurstQueueStatistics result = statistics_;
+  result.depth = bursts_.size();
+  return result;
+}
+
 static constexpr int GRAB_TIMEOUT_MS = 1000;
 static constexpr size_t MAX_PENDING_BURSTS = 512;
 static constexpr size_t PERF_SAMPLE_MAX = 10000;
@@ -356,29 +493,6 @@ static bool CalibratePtpTimestampMapping(
     }
   }
   return calibrated;
-}
-
-// One LatchPtp sample for non-blocking refresh across main-loop iterations.
-// Returns true when a valid sample updated the best-so-far mapping.
-static bool CalibratePtpTimestampMappingSample(
-  void * handle, uint64_t & ptp_reference_ns, uint64_t & host_reference_ns,
-  uint64_t & best_round_trip_ns)
-{
-  const uint64_t host_before_ns = ptp_monotonic_now_ns();
-  int64_t ptp_ns = 0;
-  const bool latched = LatchPtpTimestamp(handle, ptp_ns);
-  const uint64_t host_after_ns = ptp_monotonic_now_ns();
-  if (!latched || ptp_ns < 0 || host_after_ns < host_before_ns) {
-    return false;
-  }
-  const uint64_t round_trip_ns = host_after_ns - host_before_ns;
-  if (round_trip_ns >= best_round_trip_ns) {
-    return false;
-  }
-  best_round_trip_ns = round_trip_ns;
-  host_reference_ns = host_before_ns + round_trip_ns / 2;
-  ptp_reference_ns = static_cast<uint64_t>(ptp_ns);
-  return true;
 }
 
 static bool IssueActionCommand(
@@ -955,7 +1069,6 @@ static void * GrabThread(void * arg)
   ActionContext * actx = ta->actx;
 
   MV_FRAME_OUT frame{};
-  cv::Mat bayerMat(C->cap_h, C->cap_w, CV_8UC1);
   cv::Mat bgrMat;
   std::deque<double> tsBuf;
 
@@ -988,7 +1101,8 @@ static void * GrabThread(void * arg)
     const size_t copyLen = std::min(
       static_cast<size_t>(dataLen),
       static_cast<size_t>(C->cap_w * C->cap_h));
-    std::memcpy(bayerMat.data, frame.pBufAddr, copyLen);
+    cv::Mat captured_frame(C->cap_h, C->cap_w, CV_8UC1);
+    std::memcpy(captured_frame.data, frame.pBufAddr, copyLen);
 
     uint64_t host_frame_count = 0;
     {
@@ -1005,7 +1119,14 @@ static void * GrabThread(void * arg)
     MV_CC_FreeImageBuffer(C->handle, &frame);
     const double t_release = NowSec();
 
-    cv::cvtColor(bayerMat, bgrMat, cv::COLOR_BayerRG2BGR);
+    bool needs_bgr = actx->display_enable;
+    if (!needs_bgr) {
+      std::lock_guard<std::mutex> lk(C->writerMtx);
+      needs_bgr = C->recording && C->writer.isOpened();
+    }
+    if (needs_bgr) {
+      cv::cvtColor(captured_frame, bgrMat, cv::COLOR_BayerRG2BGR);
+    }
     const double t_convert = NowSec();
 
     const double t_resize = NowSec();
@@ -1040,17 +1161,18 @@ static void * GrabThread(void * arg)
       metadata.lost_packet_count = lost_packet_count;
       metadata.width = frame_width;
       metadata.height = frame_height;
-      std::lock_guard<std::mutex> lk(C->frameMtx);
-      bayerMat.copyTo(C->rawFrame);
-      C->latestFrameMetadata = metadata;
-      Camera::PendingCapturedFrame pending;
-      bayerMat.copyTo(pending.rawFrame);
+      PendingCapturedFrame pending;
+      pending.raw_frame = std::move(captured_frame);
       pending.metadata = metadata;
-      C->pendingRing.push(std::move(pending));
+      if (actx->publish_queue) {
+        actx->publish_queue->push(C->idx, std::move(pending));
+      }
     }
     {
       std::lock_guard<std::mutex> lk(C->displayMtx);
-      bgrMat.copyTo(C->displayFrame);
+      if (actx->display_enable) {
+        bgrMat.copyTo(C->displayFrame);
+      }
       C->fps = static_cast<double>(tsBuf.size());
     }
     const double t_display = NowSec();
@@ -1211,6 +1333,9 @@ static void UpdatePtpStatus(std::vector<Camera> & cams, int opened)
 {
   for (int i = 0; i < opened; ++i) {
     cams[i].ptp_status = PtpStatusString(cams[i].handle);
+    cams[i].ptp_locked.store(
+      cams[i].ptp_status == "Master" || cams[i].ptp_status == "Slave",
+      std::memory_order_release);
   }
 }
 
@@ -1694,6 +1819,9 @@ int run_ptp_action_preview(const PtpConfig & cfg_in, RosHooks * hooks)
     ptp_master_handle = nullptr;
     for (int i = 0; i < opened; ++i) {
       cams[i].ptp_status = PtpStatusString(cams[i].handle);
+      cams[i].ptp_locked.store(
+        cams[i].ptp_status == "Master" || cams[i].ptp_status == "Slave",
+        std::memory_order_release);
       if (cams[i].ptp_status.find("Master") != std::string::npos) {
         master_count++;
         ptp_master_handle = cams[i].handle;
@@ -1787,8 +1915,8 @@ int run_ptp_action_preview(const PtpConfig & cfg_in, RosHooks * hooks)
   actx.action_ack_ms = action_ack_ms;
   actx.action_time_enable = action_time_enable;
   actx.action_lead_ms = action_lead_ms;
-  actx.action_clock_refresh_sec = action_clock_refresh_sec;
   actx.scheduled_action_required = cfg.scheduled_action_fallback == "fail";
+  actx.display_enable = cfg.display_enable;
   actx.ptp_master_handle = ptp_master_handle;
   if (ptp_reference_ns != 0 &&
     ptp_reference_ns <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) &&
@@ -1801,6 +1929,7 @@ int run_ptp_action_preview(const PtpConfig & cfg_in, RosHooks * hooks)
   }
   actx.perf = &perf;
   actx.profiler = &profiler;
+  actx.publish_queue = std::make_shared<BurstFrameQueue>(static_cast<size_t>(opened));
   actx.consumed_host_count.resize(static_cast<size_t>(opened));
   SnapshotCounts(cams, opened, actx.consumed_host_count);
 
@@ -1824,6 +1953,8 @@ int run_ptp_action_preview(const PtpConfig & cfg_in, RosHooks * hooks)
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
   }
   std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  // Warm-up frames must never cross the acquisition-session boundary.
+  actx.publish_queue->reset();
 
   const std::string WIN = "PtpActionPreview";
   if (cfg.display_enable) {
@@ -1859,13 +1990,6 @@ int run_ptp_action_preview(const PtpConfig & cfg_in, RosHooks * hooks)
   double t_last_ptp = NowSec();
   double t_last_clock_mapping = t_last_ptp;
   double t_last_stats = NowSec();
-  constexpr int kClockRefreshSamples = 5;
-  bool clock_refresh_active = false;
-  int clock_refresh_samples_done = 0;
-  bool clock_refresh_got_sample = false;
-  uint64_t clock_refresh_best_rtt_ns = std::numeric_limits<uint64_t>::max();
-  uint64_t clock_refresh_best_ptp_ns = 0;
-  uint64_t clock_refresh_best_host_ns = 0;
   double t_start = NowSec();
   bool quit = false;
 
@@ -1876,6 +2000,7 @@ int run_ptp_action_preview(const PtpConfig & cfg_in, RosHooks * hooks)
 
     if (hooks && hooks->request_reset_statistics.exchange(false)) {
       ptp_reset_statistics(perf);
+      actx.publish_queue->reset_statistics();
     }
 
     if (hooks && hooks->request_start_recording.exchange(false)) {
@@ -1941,21 +2066,23 @@ int run_ptp_action_preview(const PtpConfig & cfg_in, RosHooks * hooks)
         static_cast<unsigned long long>(ptp_host_count_skew(cams, opened)));
       for (int i = 0; i < opened; ++i) {
         double fps = 0;
-        uint64_t ring_ovf = 0;
-        size_t ring_depth = 0;
+        const BurstQueueStatistics queue_stats = actx.publish_queue->statistics();
         {
           std::lock_guard<std::mutex> lk(cams[i].displayMtx);
           fps = cams[i].fps;
         }
-        {
-          std::lock_guard<std::mutex> lk(cams[i].frameMtx);
-          ring_ovf = cams[i].pendingRing.overflow_drops;
-          ring_depth = cams[i].pendingRing.size();
-        }
         std::printf(
-          "  cam[%d] %s  %.1f fps  ring_depth=%zu ring_ovf=%llu\n",
-          i, cams[i].serial.c_str(), fps, ring_depth,
-          static_cast<unsigned long long>(ring_ovf));
+          "  cam[%d] %s  %.1f fps\n", i, cams[i].serial.c_str(), fps);
+        if (i == 0) {
+          std::printf(
+            "  publish_queue depth=%zu incomplete_drop=%llu complete_drop=%llu "
+            "late=%llu duplicate=%llu\n",
+            queue_stats.depth,
+            static_cast<unsigned long long>(queue_stats.dropped_incomplete),
+            static_cast<unsigned long long>(queue_stats.dropped_complete),
+            static_cast<unsigned long long>(queue_stats.late_frames),
+            static_cast<unsigned long long>(queue_stats.duplicate_frames));
+        }
       }
     }
 
@@ -1999,45 +2126,23 @@ int run_ptp_action_preview(const PtpConfig & cfg_in, RosHooks * hooks)
       hooks->on_main_loop_tick(snap);
     }
 
-    // Spread PTP clock refresh across main-loop iterations (1 LatchPtp/sample
-    // per loop) so a 5-sample calibration cannot stall publish for ~1 frame.
-    if (action_time_enable != 0 && ptp_master_handle) {
-      if (!clock_refresh_active &&
-        t_now - t_last_clock_mapping >= action_clock_refresh_sec)
+    if (action_time_enable != 0 && ptp_master_handle &&
+      t_now - t_last_clock_mapping >= action_clock_refresh_sec)
+    {
+      t_last_clock_mapping = t_now;
+      uint64_t refreshed_ptp_ns = 0;
+      uint64_t refreshed_host_ns = 0;
+      uint64_t refreshed_rtt_ns = 0;
+      if (CalibratePtpTimestampMapping(
+          ptp_master_handle, refreshed_ptp_ns, refreshed_host_ns, refreshed_rtt_ns) &&
+        refreshed_ptp_ns <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) &&
+        refreshed_host_ns <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
       {
-        clock_refresh_active = true;
-        clock_refresh_samples_done = 0;
-        clock_refresh_got_sample = false;
-        clock_refresh_best_rtt_ns = std::numeric_limits<uint64_t>::max();
-        clock_refresh_best_ptp_ns = 0;
-        clock_refresh_best_host_ns = 0;
-        t_last_clock_mapping = t_now;
-      }
-      if (clock_refresh_active) {
-        if (CalibratePtpTimestampMappingSample(
-            ptp_master_handle, clock_refresh_best_ptp_ns,
-            clock_refresh_best_host_ns, clock_refresh_best_rtt_ns))
-        {
-          clock_refresh_got_sample = true;
-        }
-        ++clock_refresh_samples_done;
-        if (clock_refresh_samples_done >= kClockRefreshSamples) {
-          if (clock_refresh_got_sample &&
-            clock_refresh_best_ptp_ns <=
-            static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) &&
-            clock_refresh_best_host_ns <=
-            static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
-          {
-            actx.ptp_host_offset_ns.store(
-              static_cast<int64_t>(clock_refresh_best_ptp_ns) -
-              static_cast<int64_t>(clock_refresh_best_host_ns),
-              std::memory_order_release);
-          } else {
-            std::printf(
-              "WARN scheduled Action clock refresh failed; retaining previous mapping\n");
-          }
-          clock_refresh_active = false;
-        }
+        actx.ptp_host_offset_ns.store(
+          static_cast<int64_t>(refreshed_ptp_ns) - static_cast<int64_t>(refreshed_host_ns),
+          std::memory_order_release);
+      } else {
+        std::printf("WARN scheduled Action clock refresh failed; retaining previous mapping\n");
       }
     }
 
@@ -2064,6 +2169,9 @@ int run_ptp_action_preview(const PtpConfig & cfg_in, RosHooks * hooks)
   ptp_stop_recording(cams, opened);
   for (int i = 0; i < opened; ++i) {
     pthread_join(threads[i], nullptr);
+  }
+  if (hooks && hooks->on_session_stopping) {
+    hooks->on_session_stopping();
   }
 
   PrintPerfSummary(perf, cams, opened, NowSec() - t_start);

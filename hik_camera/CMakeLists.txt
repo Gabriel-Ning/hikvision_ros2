@@ -1,22 +1,4 @@
 cmake_minimum_required(VERSION 3.16)
-
-# libmvs + system GLIBC: use host g++ (pixi conda g++ links GLIBC_2.38+, host is 2.35).
-find_program(HIK_HOST_GCC13 gcc-13)
-find_program(HIK_HOST_GXX13 g++-13)
-if(HIK_HOST_GCC13 AND HIK_HOST_GXX13)
-  set(CMAKE_C_COMPILER "${HIK_HOST_GCC13}" CACHE FILEPATH "C compiler" FORCE)
-  set(CMAKE_CXX_COMPILER "${HIK_HOST_GXX13}" CACHE FILEPATH "C++ compiler" FORCE)
-  message(STATUS "hik_camera: host toolchain ${HIK_HOST_GXX13}")
-else()
-  find_program(HIK_HOST_GCC gcc)
-  find_program(HIK_HOST_GXX g++)
-  if(HIK_HOST_GCC AND HIK_HOST_GXX)
-    set(CMAKE_C_COMPILER "${HIK_HOST_GCC}" CACHE FILEPATH "C compiler" FORCE)
-    set(CMAKE_CXX_COMPILER "${HIK_HOST_GXX}" CACHE FILEPATH "C++ compiler" FORCE)
-    message(STATUS "hik_camera: host toolchain ${HIK_HOST_GXX}")
-  endif()
-endif()
-
 project(hik_camera VERSION 0.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -32,7 +14,6 @@ find_package(rclcpp REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(cv_bridge REQUIRED)
-find_package(image_transport REQUIRED)
 find_package(camera_info_manager REQUIRED)
 find_package(diagnostic_updater REQUIRED)
 find_package(diagnostic_msgs REQUIRED)
@@ -70,7 +51,6 @@ ament_target_dependencies(hik_camera_node
   sensor_msgs
   std_msgs
   cv_bridge
-  image_transport
   camera_info_manager
   diagnostic_updater
   diagnostic_msgs

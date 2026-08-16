@@ -51,8 +51,8 @@ transforms from the robot URDF or a calibrated static-transform owner.
 ## Build
 
 Requires Hikrobot MVS SDK (`libmvs` via pixi, or `MVS_ROOT=/opt/MVS`).
-
-Uses **host g++-13** for system GLIBC compatibility (same as `HK_SDK` / `PtpActionPreview`).
+Build with the workspace compiler. `libmvs` is an old vendor binary
+(GLIBC ≤ 2.4) and does not need a host `g++-13` override.
 
 The Pixi environment loads `.config/cyclonedds_default.xml` (see
 `CYCLONEDDS_URI` in `pixi.toml`), which raises DDS UDP socket buffers to 10 MiB
@@ -71,14 +71,19 @@ ros2 launch hik_camera hik_camera.launch.py
 ```
 
 The launch file has one argument, `config_file`, and defaults to
-`config/multi_camera.yaml`. Shipped parameter examples:
+`config/multi_camera.yaml`. Shipped files are **examples** (placeholder
+serials). Site identities belong in `hik_camera_bringup`.
 
 - `single_camera.yaml`: one serial-selected camera without PTP.
 - `multi_camera.yaml`: eight-camera strict PTP Scheduled Action at
-  1080×720@30 (production).
+  1080×720@30 (validated timing).
 - `multi_camera_60.yaml`: eight-camera strict PTP Scheduled Action at
-  640×480@60 (high-rate). Eight-camera 1080×720@60 is not accepted on the
-  current camera-switch path.
+  640×480@60 (validated timing). Eight-camera 1080×720@60 is not accepted
+  on the current camera-switch path.
+
+The driver publishes raw `sensor_msgs/Image` (`bayer_rggb8`) only. It does
+not use `image_transport`: JPEG/Theora plugins would encode every camera on
+the publisher thread and can break burst-atomic multi-camera sync.
 
 Use the same launch entrypoint for either case:
 
@@ -131,9 +136,9 @@ camera count, update `max_cameras` and all four identity arrays together.
 For the validated single-camera, non-PTP path:
 
 ```bash
-# Edit the serial and calibration URL first.
+# Copy the example, replace REPLACE_WITH_SERIAL, then:
 ros2 launch hik_camera hik_camera.launch.py \
-  config_file:=$(ros2 pkg prefix hik_camera)/share/hik_camera/config/single_camera.yaml
+  config_file:=/absolute/path/to/site_single_camera.yaml
 ```
 
 An empty `camera_calibration_url` publishes explicitly uncalibrated
@@ -143,12 +148,13 @@ the driver never fabricates focal lengths.
 ## Production node acceptance
 
 Validate the live eight-camera acquisition and ROS publishing path before
-testing any recorder. Start the driver with `multi_camera_60.yaml`, wait for
-the `1 Master + 7 Slave` PTP topology, then run:
+testing any recorder. Start the driver from site bringup (or a filled-in
+copy of `multi_camera_60.yaml`), wait for the `1 Master + 7 Slave` PTP
+topology, then run:
 
 ```bash
 ros2 run hik_camera hik_camera_acceptance.py \
-  --config $(ros2 pkg prefix hik_camera)/share/hik_camera/config/multi_camera_60.yaml \
+  --config $(ros2 pkg prefix hik_camera_bringup)/share/hik_camera_bringup/config/hik_8cam.yaml \
   --duration 30 \
   --max-spread-us 50 \
   --max-queue-high-watermark 8 \
@@ -198,19 +204,19 @@ the source config, runtime parameters, and manifest; validation rejects missing
 or modified files.
 
 ```bash
-# Start hik_camera separately, wait for strict PTP convergence, then record.
+# Start hik_camera from site bringup, wait for strict PTP convergence, then record.
 # 30 Hz production:
 ros2 run hik_camera hik_episode_record.py \
   --output /data/hik_episode_30hz \
-  --config $(ros2 pkg prefix hik_camera)/share/hik_camera/config/multi_camera.yaml \
+  --config $(ros2 pkg prefix hik_camera_bringup)/share/hik_camera_bringup/config/hik_8cam.yaml \
   --camera-count 8 --duration 30
 ros2 run hik_camera hik_episode_validate.py \
   /data/hik_episode_30hz --min-frames 850 --expected-rate 30
 
-# 60 Hz high-rate:
+# 60 Hz high-rate: copy multi_camera_60.yaml, fill serials, then:
 ros2 run hik_camera hik_episode_record.py \
   --output /data/hik_episode_60hz \
-  --config $(ros2 pkg prefix hik_camera)/share/hik_camera/config/multi_camera_60.yaml \
+  --config /absolute/path/to/site_8cam_60.yaml \
   --camera-count 8 --duration 30
 ros2 run hik_camera hik_episode_validate.py \
   /data/hik_episode_60hz --min-frames 1700 --expected-rate 60

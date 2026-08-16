@@ -1,14 +1,14 @@
-# Reference multi-camera case: eight serial-bound cameras, strict PTP,
-# Scheduled Action, 1080x720 BayerRG8 at 30 Hz on the validated 10 GbE host.
-# Replace all identity arrays together for the deployed camera set.
+# Example: eight-camera strict PTP Scheduled Action, 1080x720 BayerRG8 @ 30 Hz.
+# Timing values are the validated 10 GbE profile. Replace all identity arrays
+# together. Site serials belong in hik_camera_bringup, not this driver package.
 hik_camera_node:
   ros__parameters:
     single_camera_mode: false
     stable_identity_enable: true
     max_cameras: 8
-    camera_names: ["test_camera_1", "test_camera_2", "test_camera_3", "test_camera_4", "test_camera_5", "test_camera_6", "test_camera_7", "test_camera_8"]
-    camera_serials: ["DA9342700", "DA9342615", "DA9342673", "DA9342471", "DA9342477", "DA9342716", "DA9342583", "DA9342685"]
-    camera_frame_ids: ["test_camera_1_optical_frame", "test_camera_2_optical_frame", "test_camera_3_optical_frame", "test_camera_4_optical_frame", "test_camera_5_optical_frame", "test_camera_6_optical_frame", "test_camera_7_optical_frame", "test_camera_8_optical_frame"]
+    camera_names: ["cam_0", "cam_1", "cam_2", "cam_3", "cam_4", "cam_5", "cam_6", "cam_7"]
+    camera_serials: ["REPLACE_WITH_SERIAL_0", "REPLACE_WITH_SERIAL_1", "REPLACE_WITH_SERIAL_2", "REPLACE_WITH_SERIAL_3", "REPLACE_WITH_SERIAL_4", "REPLACE_WITH_SERIAL_5", "REPLACE_WITH_SERIAL_6", "REPLACE_WITH_SERIAL_7"]
+    camera_frame_ids: ["cam_0_optical_frame", "cam_1_optical_frame", "cam_2_optical_frame", "cam_3_optical_frame", "cam_4_optical_frame", "cam_5_optical_frame", "cam_6_optical_frame", "cam_7_optical_frame"]
     camera_calibration_urls: ["", "", "", "", "", "", "", ""]
 
     width: 1080

@@ -16,7 +16,7 @@ int main(int argc, char ** argv)
   auto node = std::make_shared<rclcpp::Node>("hik_camera_topic_probe");
 
   const std::string topic = node->declare_parameter<std::string>(
-    "topic", "/cameras/task3_camera/image_raw");
+    "topic", "/cameras/cam_0/image_raw");
   const double duration_sec = node->declare_parameter<double>("duration_sec", 10.0);
 
   uint64_t received = 0;

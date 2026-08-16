@@ -11,9 +11,10 @@ IEEE 1588 PTP topology checks and Scheduled Action multi-camera acquisition.
 | `hik_camera_msg` | Frame metadata, synchronization/statistics messages, and driver services |
 
 The repository intentionally contains no separate bringup or episode-recorder
-package. Site composition lives in the parent workspace at
-`src/apps/hik_camera_bringup`. The reference MCAP tools live in `hik_camera` so
-the published data contract remains independently testable.
+package. Site serials and launch composition live in `hik_camera_bringup`.
+Shipped YAML under `hik_camera/config/` is example timing/identity templates.
+The reference MCAP tools live in `hik_camera` so the published data contract
+remains independently testable.
 
 ## Dependencies
 

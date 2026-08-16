@@ -1,13 +1,15 @@
-# Safe single-camera profile, bound to the TASK3 validation camera.
+# Example: one serial-selected camera, no PTP.
+# Copy into a site bringup package and replace the placeholders.
+# Lab identities live in hik_camera_bringup, not here.
 hik_camera_node:
   ros__parameters:
     single_camera_mode: true
     stable_identity_enable: true
     validate_only: false
     max_cameras: 1
-    camera_names: ["task3_camera"]
-    camera_serials: ["DA9342615"]
-    camera_frame_ids: ["task3_camera_optical_frame"]
+    camera_names: ["cam_0"]
+    camera_serials: ["REPLACE_WITH_SERIAL"]
+    camera_frame_ids: ["cam_0_optical_frame"]
     camera_calibration_urls: [""]
 
     width: 1080
